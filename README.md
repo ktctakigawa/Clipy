@@ -19,6 +19,30 @@ __Distribution Site__ : <https://clipy-app.com>
 
 <img src="https://clipy-app.com/static/clipboard-history.png" width="400">
 
+### Manage snippets with Git
+
+This fork of Clipy 1.4.2 can use one JSON file as your snippet library. Quit the official app before opening the release build of this fork. It uses the same local library and settings so you can start with your existing snippets and folder shortcuts.
+
+In **Settings → General → Snippet file**, choose **Create from current snippets…** to save your library in a Git working tree, or **Use existing file…** to replace the entire library with a file you already have. Choose the same tracked file on each Mac. Clipy applies external edits and branch switches while running and saves edits made in its snippet editor. Commit and synchronize the file with your usual Git tools.
+
+~~~json
+{
+  "version": 1,
+  "folders": [
+    {
+      "title": "Work",
+      "snippets": [
+        { "title": "Greeting", "content": "Hello!\nHow can I help?" }
+      ]
+    }
+  ]
+}
+~~~
+
+Array order sets the menu order. Add `"enabled": false` to hide a folder or snippet. You can omit identifiers when writing entries by hand. Keep the `id` Clipy adds to a folder with a shortcut so that the binding follows the folder when you rename or reorder it. Clipboard history and the actual keystrokes stay on each Mac.
+
+A valid empty `folders` array clears the snippet library. If the file is missing, invalid, or larger than 16 MiB, Clipy keeps the last working library available. Resolve file errors in the editor or select another file in Settings.
+
 ### Keyboard Shortcuts
 
 Use these default shortcuts while Clipy is running:

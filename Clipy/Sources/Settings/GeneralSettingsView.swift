@@ -1,6 +1,9 @@
+import AppKit
+import Dependencies
 import Settings
 import Sharing
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GeneralSettingsView: View {
     @Shared(.isLaunchAtLogin)
@@ -22,6 +25,11 @@ struct GeneralSettingsView: View {
     @Shared(.collectsCrashReports)
     private var collectsCrashReports
 
+    @Dependency(\.snippetRepository)
+    private var snippetRepository
+    @State private var managedFileURL: URL?
+    @State private var managedFileError: String?
+
     var body: some View {
         SettingsGrid {
             SettingsSection(title: .Settings.behavior, bottomDivider: true) {
@@ -33,6 +41,23 @@ struct GeneralSettingsView: View {
                     .Settings.pasteAutomaticallyAfterSelection,
                     isOn: Binding($pastesAutomatically)
                 )
+            }
+
+            SettingsSection(title: .Settings.snippetFile, bottomDivider: true) {
+                Button(.Settings.createFromCurrentSnippets) { chooseManagedFile(create: true) }
+                Button(.Settings.useExistingFile) { chooseManagedFile(create: false) }
+                if let managedFileURL {
+                    Text(verbatim: managedFileURL.path)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(managedFileURL.path)
+                        .settingDescription()
+                }
+                if let managedFileError {
+                    Text(verbatim: managedFileError)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             SettingsSection(title: .Settings.historyLimit) {
@@ -107,6 +132,53 @@ struct GeneralSettingsView: View {
                 Text(.Settings.changesTakeEffectTheNextTimeClipyLaunchesUsageLogsDoNotIncludePersonalInformationOrCopiedContent)
                     .settingDescription()
             }
+        }
+        .onAppear(perform: refreshManagedFileStatus)
+        .onReceive(NotificationCenter.default.publisher(for: .managedSnippetFileStatusChanged)) { _ in
+            refreshManagedFileStatus()
+        }
+    }
+
+    private func refreshManagedFileStatus() {
+        managedFileURL = snippetRepository.managedFileURL
+        managedFileError = snippetRepository.managedFileError
+    }
+
+    private func chooseManagedFile(create: Bool) {
+        let panel: NSSavePanel
+        if create {
+            let savePanel = NSSavePanel()
+            savePanel.nameFieldStringValue = "snippets.json"
+            savePanel.canCreateDirectories = true
+            panel = savePanel
+        } else {
+            let openPanel = NSOpenPanel()
+            openPanel.allowsMultipleSelection = false
+            openPanel.canChooseDirectories = false
+            panel = openPanel
+        }
+        panel.allowedContentTypes = [.json]
+        panel.directoryURL = managedFileURL?.deletingLastPathComponent()
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if !create {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Use this snippet file?")
+            alert.informativeText = String(localized: "The file will replace all snippets currently in Clipy.")
+            alert.addButton(withTitle: String(localized: "Use File"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        do {
+            if create {
+                try snippetRepository.createManagedFile(at: url)
+            } else {
+                try snippetRepository.openManagedFile(at: url)
+            }
+            refreshManagedFileStatus()
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.runModal()
         }
     }
 }

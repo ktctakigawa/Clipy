@@ -132,8 +132,10 @@ extension HotKeyService {
             guard let self else { return }
             guard let folderID = UUID(uuidString: identifier) else { return }
             guard let folderDetail = snippetRepository.fetchFolderDetail(id: SnippetFolder.ID(rawValue: folderID)) else {
-                // When already deleted folder, remove keycombos
-                unregisterSnippetHotKey(with: identifier)
+                // A managed folder can reappear when the user switches Git branches.
+                if snippetRepository.managedFileURL == nil {
+                    unregisterSnippetHotKey(with: identifier)
+                }
                 return
             }
             guard folderDetail.folder.isEnabled else { return }

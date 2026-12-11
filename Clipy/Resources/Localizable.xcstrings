@@ -1,6 +1,182 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "The snippet file exceeds the 16 MiB size limit." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文ファイルが上限の16 MiBを超えています。"
+          }
+        }
+      }
+    },
+    "Choose a regular snippet file. Symbolic links and special files are not supported." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通常の定型文ファイルを選択してください。シンボリックリンクや特殊ファイルには対応していません。"
+          }
+        }
+      }
+    },
+    "Clipy could not save the snippet file. Check that the file and folder are writable." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文ファイルを保存できませんでした。ファイルとフォルダに書き込めることを確認してください。"
+          }
+        }
+      }
+    },
+    "The snippet file changed outside Clipy. Review the updated snippets and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clipy の外で定型文ファイルが変更されました。更新された内容を確認して、もう一度操作してください。"
+          }
+        }
+      }
+    },
+    "The snippet file contains duplicate identifiers." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文ファイルに重複した識別子があります。"
+          }
+        }
+      }
+    },
+    "The snippet file is missing or unreadable." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文ファイルが見つからないか、読み込めません。"
+          }
+        }
+      }
+    },
+    "The snippet file is not valid JSON or is missing required fields." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文ファイルの JSON 形式が無効か、必須項目がありません。"
+          }
+        }
+      }
+    },
+    "This snippet file version is not supported." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このバージョンの定型文ファイルには対応していません。"
+          }
+        }
+      }
+    },
+    "Clipy could not save the snippet change." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文の変更を保存できませんでした。"
+          }
+        }
+      }
+    },
+    "Copy Unsaved Text" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存できなかったテキストをコピー"
+          }
+        }
+      }
+    },
+    "OK" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "OK"
+          }
+        }
+      }
+    },
+    "Snippet changes were not saved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文の変更は保存されませんでした"
+          }
+        }
+      }
+    },
+    "The file will replace all snippets currently in Clipy." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clipy の定型文はすべて、このファイルの内容に切り替わります。"
+          }
+        }
+      }
+    },
+    "The snippet file changed while you were editing." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集中に定型文ファイルが変更されました。"
+          }
+        }
+      }
+    },
+    "Use File" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルを使用"
+          }
+        }
+      }
+    },
+    "Use this snippet file?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この定型文ファイルを使用しますか？"
+          }
+        }
+      }
+    },
     "Allow Clipy in System Settings > Privacy & Security > Accessibility." : {
       "localizations" : {
         "de" : {

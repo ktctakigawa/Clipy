@@ -1,6 +1,39 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Create from current snippets…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在の定型文から作成…"
+          }
+        }
+      }
+    },
+    "Snippet file" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "定型文ファイル"
+          }
+        }
+      }
+    },
+    "Use existing file…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "既存のファイルを使う…"
+          }
+        }
+      }
+    },
     "Add Apps…" : {
       "extractionState" : "manual",
       "localizations" : {

@@ -25,13 +25,16 @@ class AppDelegate: NSObject, NSMenuItemValidation {
     private let screenshotObserver = ScreenShotObserver()
     private var cancellables: Set<AnyCancellable> = []
     @MainActor private lazy var settingsWindowController: SettingsWindowController = {
+        let panes = SettingsPane.allCases.filter { $0 != .updates || hasUpdateFeed }
         let controller = SettingsWindowController(
-            panes: SettingsPane.allCases.map { $0.asPanelConvertible() },
+            panes: panes.map { $0.asPanelConvertible() },
             animated: false
         )
         controller.window?.delegate = self
         return controller
     }()
+
+    private var hasUpdateFeed: Bool { Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") != nil }
 
     @Dependency(\.context)
     var context
@@ -163,7 +166,7 @@ extension AppDelegate: NSApplicationDelegate {
         }
 
         // Sparkle
-        sparkle.configure()
+        if hasUpdateFeed { sparkle.configure() }
 
         // Binding Events
         bind()

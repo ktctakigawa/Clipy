@@ -18,6 +18,12 @@ import Sharing
 
 final class PasteService {
 
+    private let pasteboard: NSPasteboard
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
     // MARK: - Properties
     private var pasteMenu: NSMenuItem? = {
         NSApp.mainMenu?.items
@@ -107,7 +113,6 @@ extension PasteService {
     func copyToPasteboard(with string: String) {
         lock.lock(); defer { lock.unlock() }
 
-        let pasteboard = NSPasteboard.general
         pasteboard.declareTypes([.string], owner: nil)
         pasteboard.setString(string, forType: .string)
     }
@@ -120,7 +125,6 @@ extension PasteService {
             return
         }
 
-        let pasteboard = NSPasteboard.general
         content.writeObjects(to: pasteboard)
     }
 }

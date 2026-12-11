@@ -12,9 +12,16 @@
 
 import Combine
 import Dependencies
+import Foundation
 import SQLiteData
 
 protocol SnippetRepositoryProtocol {
+    var managedFileURL: URL? { get }
+    var managedFileError: String? { get }
+    func createManagedFile(at url: URL) throws
+    func openManagedFile(at url: URL) throws
+    func ensureManagedFolderID(_ id: SnippetFolder.ID) throws
+
     func observeFolderDetails() -> AnyPublisher<[SnippetFolderDetail], Never>
     func fetchFolderDetails() -> [SnippetFolderDetail]
     func fetchFolderDetail(id: SnippetFolder.ID) -> SnippetFolderDetail?
@@ -37,6 +44,43 @@ protocol SnippetRepositoryProtocol {
 }
 
 final class SnippetRepository: SnippetRepositoryProtocol {
+    private static let managedPathKey = "managedSnippetFilePath"
+    private let managedLock = NSLock()
+    private let defaults: UserDefaults?
+    private var fileURL: URL?
+    private var fileError: String?
+    private var snapshot: ManagedSnippetFile.Snapshot?
+    private var observedFile: ManagedSnippetFile.Fingerprint?
+    private var invalidFile: (fingerprint: ManagedSnippetFile.Fingerprint, message: String)?
+    private var monitor: DispatchSourceTimer?
+
+    init(defaults: UserDefaults? = nil, monitorsFile: Bool = true) {
+        self.defaults = defaults
+        if let path = defaults?.string(forKey: Self.managedPathKey) {
+            fileURL = URL(fileURLWithPath: path)
+            reloadManagedFileIfNeeded()
+        }
+        if monitorsFile, defaults != nil {
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
+            timer.setEventHandler { [weak self] in self?.reloadManagedFileIfNeeded() }
+            timer.resume()
+            monitor = timer
+        }
+    }
+
+    deinit {
+        monitor?.cancel()
+    }
+
+    var managedFileURL: URL? {
+        managedLock.withLock { fileURL }
+    }
+
+    var managedFileError: String? {
+        managedLock.withLock { fileError }
+    }
+
     @Dependency(\.defaultDatabase)
     private var database
 
@@ -54,11 +98,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
     func fetchFolderDetails() -> [SnippetFolderDetail] {
         withErrorReporting {
             try database.read { database in
-                let folders = try SnippetFolder.all.order(by: \.index)
-                    .fetchAll(database)
-                let snippets = try Snippet.all.order(by: \.index)
-                    .fetchAll(database)
-                return Self.folderDetails(folders: folders, snippets: snippets)
+                try Self.fetchFolderDetails(database)
             }
         } ?? []
     }
@@ -77,7 +117,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func insertFolder() -> SnippetFolder? {
         withErrorReporting {
-            return try database.write { database in
+            return try writeSnippets(fallback: nil) { database in
                 let lastIndex = try SnippetFolder.order { $0.index.desc() }
                     .select { $0.index }
                     .fetchOne(database) ?? -1
@@ -93,7 +133,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func insertFolders(_ folders: [(title: String, snippets: [(title: String, content: String)])]) -> [SnippetFolderDetail]? {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets(fallback: nil) { database in
                 let lastIndex = try SnippetFolder.order { $0.index.desc() }
                     .select { $0.index }
                     .fetchOne(database) ?? -1
@@ -126,7 +166,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateFolderTitle(_ id: SnippetFolder.ID, title: String) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try SnippetFolder.where { $0.id.eq(id) }
                     .update { $0.title = title }
                     .execute(database)
@@ -136,7 +176,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateFolderIsEnabled(_ id: SnippetFolder.ID, isEnabled: Bool) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try SnippetFolder.where { $0.id.eq(id) }
                     .update { $0.isEnabled = isEnabled }
                     .execute(database)
@@ -146,7 +186,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateFolderIndexes(_ folderIDs: [SnippetFolder.ID]) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try folderIDs.enumerated().forEach { index, folderID in
                     try SnippetFolder.where { $0.id.eq(folderID) }
                         .update { $0.index = index }
@@ -158,7 +198,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func deleteFolder(_ id: SnippetFolder.ID) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try SnippetFolder.delete().where { $0.id.eq(id) }.execute(database)
             }
         }
@@ -174,7 +214,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func insertSnippet(to id: SnippetFolder.ID) -> Snippet? {
         withErrorReporting {
-            return try database.write { database in
+            return try writeSnippets(fallback: nil) { database in
                 let lastIndex = try Snippet.where { $0.folderID.eq(id) }
                     .order { $0.index.desc() }
                     .select { $0.index }
@@ -196,7 +236,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateSnippetTitle(_ id: Snippet.ID, title: String) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try Snippet.where { $0.id.eq(id) }
                     .update { $0.title = title }
                     .execute(database)
@@ -206,7 +246,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateSnippetContent(_ id: Snippet.ID, content: String) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try Snippet.where { $0.id.eq(id) }
                     .update { $0.content = content }
                     .execute(database)
@@ -216,7 +256,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateSnippetIsEnabled(_ id: Snippet.ID, isEnabled: Bool) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try Snippet.where { $0.id.eq(id) }
                     .update { $0.isEnabled = isEnabled }
                     .execute(database)
@@ -226,7 +266,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func updateSnippetIndexes(_ snippetIDs: [Snippet.ID]) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try snippetIDs.enumerated().forEach { index, snippetID in
                     try Snippet.where { $0.id.eq(snippetID) }
                         .update { $0.index = index }
@@ -238,7 +278,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func moveSnippet(_ id: Snippet.ID, to folderID: SnippetFolder.ID, snippetIDs: [Snippet.ID]) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try Snippet.where { $0.id.eq(id) }
                     .update { $0.folderID = folderID }
                     .execute(database)
@@ -253,14 +293,219 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 
     func deleteSnippet(_ id: Snippet.ID) {
         withErrorReporting {
-            try database.write { database in
+            try writeSnippets { database in
                 try Snippet.delete().where { $0.id.eq(id) }.execute(database)
             }
         }
     }
 }
 
+extension SnippetRepository {
+    func createManagedFile(at url: URL) throws {
+        let url = url.standardizedFileURL
+        try managedLock.withLock {
+            let details = try database.read { try Self.fetchFolderDetails($0) }
+            let document = ManagedSnippetFile(
+                details: details,
+                folderIDs: Set(details.map(\.folder.id.rawValue)),
+                snippetIDs: []
+            )
+            let bytes = try document.encoded()
+            _ = try ManagedSnippetFile.Snapshot.read(bytes)
+            try ManagedSnippetFile.create(bytes, at: url)
+            associate(url, snapshot: .init(bytes: bytes, document: document, details: details))
+        }
+        postManagedNotification(.managedSnippetFileStatusChanged)
+    }
+
+    func openManagedFile(at url: URL) throws {
+        let url = url.resolvingSymlinksInPath().standardizedFileURL
+        try managedLock.withLock {
+            let file = try ManagedSnippetFile.read(at: url)
+            let snapshot = try ManagedSnippetFile.Snapshot.read(file.bytes)
+            try replaceSnippetCache(with: snapshot.details)
+            associate(url, snapshot: snapshot)
+            observedFile = file.fingerprint
+        }
+        postManagedNotification(.managedSnippetFileDidReload)
+        postManagedNotification(.managedSnippetFileStatusChanged)
+    }
+
+    func ensureManagedFolderID(_ id: SnippetFolder.ID) throws {
+        do {
+            try managedLock.withLock {
+                guard let url = fileURL else { return }
+                guard let snapshot else { throw ManagedSnippetFileError.unavailable }
+                // Verify even when the ID is already in the file, in case the folder just changed.
+                guard try ManagedSnippetFile.read(at: url).bytes == snapshot.bytes else {
+                    throw ManagedSnippetFileError.changed
+                }
+                guard snapshot.details.contains(where: { $0.folder.id == id }) else {
+                    throw ManagedSnippetFileError.changed
+                }
+                guard !snapshot.folderIDs.contains(id.rawValue) else { return }
+                self.snapshot = try save(
+                    snapshot.details,
+                    folderIDs: snapshot.folderIDs.union([id.rawValue]),
+                    snippetIDs: snapshot.snippetIDs,
+                    at: url,
+                    expected: snapshot.bytes
+                )
+            }
+        } catch {
+            reloadManagedFileIfNeeded()
+            throw error
+        }
+    }
+
+    func reloadManagedFileIfNeeded() {
+        let result = managedLock.withLock {
+            guard let fileURL else { return (reloaded: false, statusChanged: false) }
+            let previousError = fileError
+            do {
+                let fingerprint = try ManagedSnippetFile.fingerprint(at: fileURL)
+                if let invalidFile, fingerprint == invalidFile.fingerprint {
+                    fileError = invalidFile.message
+                    return (reloaded: false, statusChanged: fileError != previousError)
+                }
+                invalidFile = nil
+                var reloaded = false
+                if fingerprint != observedFile {
+                    do {
+                        let file = try ManagedSnippetFile.read(at: fileURL)
+                        if file.bytes != snapshot?.bytes {
+                            let newSnapshot = try ManagedSnippetFile.Snapshot.read(file.bytes)
+                            if snapshot?.matches(newSnapshot.details) != true {
+                                try replaceSnippetCache(with: newSnapshot.details)
+                                reloaded = true
+                            }
+                            snapshot = newSnapshot
+                        }
+                        observedFile = file.fingerprint
+                    } catch let error as ManagedSnippetFileError where error.canCacheForUnchangedFile {
+                        if (try? ManagedSnippetFile.fingerprint(at: fileURL)) == fingerprint {
+                            invalidFile = (fingerprint, error.localizedDescription)
+                        }
+                        throw error
+                    }
+                }
+                fileError = nil
+                return (reloaded: reloaded, statusChanged: previousError != nil)
+            } catch {
+                fileError = error.localizedDescription
+                return (reloaded: false, statusChanged: fileError != previousError)
+            }
+        }
+        if result.reloaded { postManagedNotification(.managedSnippetFileDidReload) }
+        if result.statusChanged { postManagedNotification(.managedSnippetFileStatusChanged) }
+    }
+}
+
 private extension SnippetRepository {
+    struct ManagedWriteFailure: Error {
+        let cause: Error
+    }
+
+    func associate(_ url: URL, snapshot: ManagedSnippetFile.Snapshot) {
+        fileURL = url
+        self.snapshot = snapshot
+        observedFile = nil
+        invalidFile = nil
+        fileError = nil
+        defaults?.set(url.path, forKey: Self.managedPathKey)
+    }
+
+    func replaceSnippetCache(with details: [SnippetFolderDetail]) throws {
+        try database.write { database in
+            try Snippet.delete().execute(database)
+            try SnippetFolder.delete().execute(database)
+            for detail in details {
+                try SnippetFolder.insert { detail.folder }.execute(database)
+                for snippet in detail.snippets {
+                    try Snippet.insert { snippet }.execute(database)
+                }
+            }
+        }
+    }
+
+    func writeSnippets(_ change: (Database) throws -> Void) throws {
+        try writeSnippets(fallback: (), change)
+    }
+
+    func writeSnippets<T>(fallback: T, _ change: (Database) throws -> T) throws -> T {
+        do {
+            return try managedLock.withLock {
+                guard let url = fileURL else { return try database.write { try change($0) } }
+                var savedSnapshot: ManagedSnippetFile.Snapshot?
+                do {
+                    guard let snapshot else { throw ManagedSnippetFileError.unavailable }
+                    guard try ManagedSnippetFile.read(at: url).bytes == snapshot.bytes else {
+                        throw ManagedSnippetFileError.changed
+                    }
+                    let result = try database.write { database in
+                        let result = try change(database)
+                        let details = try Self.fetchFolderDetails(database)
+                        if !snapshot.matches(details) {
+                            savedSnapshot = try save(
+                                details,
+                                folderIDs: snapshot.folderIDs,
+                                snippetIDs: snapshot.snippetIDs,
+                                at: url,
+                                expected: snapshot.bytes
+                            )
+                        }
+                        return result
+                    }
+                    if let savedSnapshot { self.snapshot = savedSnapshot }
+                    return result
+                } catch {
+                    // If SQLite failed to commit after the file was saved, retry from the file
+                    // before allowing any further edits.
+                    if savedSnapshot != nil {
+                        self.snapshot = nil
+                        observedFile = nil
+                    }
+                    throw ManagedWriteFailure(cause: error)
+                }
+            }
+        } catch let failure as ManagedWriteFailure {
+            postManagedNotification(.managedSnippetWriteFailed, message: failure.cause.localizedDescription)
+            reloadManagedFileIfNeeded()
+            return fallback
+        }
+    }
+
+    func save(
+        _ details: [SnippetFolderDetail],
+        folderIDs: Set<UUID>,
+        snippetIDs: Set<UUID>,
+        at url: URL,
+        expected: Data
+    ) throws -> ManagedSnippetFile.Snapshot {
+        let document = ManagedSnippetFile(details: details, folderIDs: folderIDs, snippetIDs: snippetIDs)
+        let bytes = try document.encoded()
+        _ = try ManagedSnippetFile.Snapshot.read(bytes)
+        try ManagedSnippetFile.replace(bytes, at: url, expected: expected)
+        return .init(bytes: bytes, document: document, details: details)
+    }
+
+    func postManagedNotification(_ name: Notification.Name, message: String? = nil) {
+        let post = {
+            NotificationCenter.default.post(name: name, object: self, userInfo: message.map { ["message": $0] })
+        }
+        if Thread.isMainThread {
+            post()
+        } else {
+            DispatchQueue.main.async(execute: post)
+        }
+    }
+
+    static func fetchFolderDetails(_ database: Database) throws -> [SnippetFolderDetail] {
+        let folders = try SnippetFolder.all.order(by: \.index).fetchAll(database)
+        let snippets = try Snippet.all.order(by: \.index).fetchAll(database)
+        return folderDetails(folders: folders, snippets: snippets)
+    }
+
     static func folderDetails(folders: [SnippetFolder], snippets: [Snippet]) -> [SnippetFolderDetail] {
         let snippetsByFolderID = Dictionary(grouping: snippets, by: \.folderID)
         return folders.map { folder in
@@ -279,6 +524,6 @@ extension DependencyValues {
     }
 
     private enum SnippetRepositoryKey: DependencyKey {
-        static let liveValue: any SnippetRepositoryProtocol = SnippetRepository()
+        static let liveValue: any SnippetRepositoryProtocol = SnippetRepository(defaults: .standard)
     }
 }

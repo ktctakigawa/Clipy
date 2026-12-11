@@ -49,7 +49,7 @@ extension DependencyValues {
         configuration.prepareDatabase {
             switch context {
             case .live, .preview:
-                $0.trace { print($0.expandedDescription) }
+                $0.trace { print($0.description) }
             case .test:
                 break
             }
