@@ -23,6 +23,17 @@
         }
       }
     },
+    "Clipy could not use the default folder ~/.clipy. It must be a real directory owned by you and writable only by you." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標準フォルダ ~/.clipy を使用できません。自分が所有し、自分だけが書き込める通常のフォルダを指定してください。"
+          }
+        }
+      }
+    },
     "Clipy could not save the snippet file. Check that the file and folder are writable." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -52,6 +63,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "定型文ファイルに重複した識別子があります。"
+          }
+        }
+      }
+    },
+    "The default snippet file must be owned by you and writable only by you." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "標準の定型文ファイルは、自分が所有し、自分だけが書き込めるファイルにしてください。"
           }
         }
       }
