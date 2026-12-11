@@ -1,0 +1,386 @@
+{
+  "version": 1,
+  "folders": [
+    {
+      "title": "ゲームの操作・動き・演出",
+      "snippets": [
+        {
+          "title": "Coyote time",
+          "content": "Coyote time：操作のタイミングが少し遅れても受け付ける猶予を設ける。"
+        },
+        {
+          "title": "★ Input buffering",
+          "content": "Input buffering：少し早すぎた操作を記憶し、実行可能になった時点で処理する。"
+        },
+        {
+          "title": "Hitstop",
+          "content": "Hitstop：攻撃が当たった瞬間に動きを一瞬止め、手応えを出す。"
+        },
+        {
+          "title": "Impact frame",
+          "content": "Impact frame：衝撃の瞬間に強調したコマを差し込む。"
+        },
+        {
+          "title": "Squash and stretch",
+          "content": "Squash and stretch：物体を伸縮させ、動きに弾力や重さを感じさせる。"
+        },
+        {
+          "title": "Screen shake",
+          "content": "Screen shake：画面を揺らして衝撃や振動を表現する。"
+        },
+        {
+          "title": "Easing",
+          "content": "Easing：動きに加速や減速を加え、自然なアニメーションにする。"
+        }
+      ]
+    },
+    {
+      "title": "画面設計・ユーザー体験",
+      "snippets": [
+        {
+          "title": "Progressive disclosure",
+          "content": "Progressive disclosure：必要な情報から順番に見せ、詳細は必要になったときに表示する。"
+        },
+        {
+          "title": "Information scent",
+          "content": "Information scent：目的の情報がどこにありそうか、ユーザーが判断できる手がかり。"
+        },
+        {
+          "title": "Forgiving interactions",
+          "content": "Forgiving interactions：多少の操作ミスがあっても、ユーザーの意図した操作が成立するようにする。"
+        },
+        {
+          "title": "★ Recognition rather than recall",
+          "content": "Recognition rather than recall：ユーザーに情報を思い出させるのではなく、見れば判断できるようにする。"
+        },
+        {
+          "title": "Error prevention",
+          "content": "Error prevention：エラーが起きてから知らせるのではなく、間違った操作自体を防ぐ。"
+        },
+        {
+          "title": "Visibility of system status",
+          "content": "Visibility of system status：保存中や処理中など、現在のシステムの状態をユーザーに伝える。"
+        },
+        {
+          "title": "Reduced motion",
+          "content": "Reduced motion：動きの多いアニメーションを苦手とするユーザーに配慮する。"
+        },
+        {
+          "title": "Nine-patch",
+          "content": "Nine-patch：画像の角や枠を歪ませずに伸縮させる。"
+        },
+        {
+          "title": "Rice the design",
+          "content": "Rice the design：ターミナルなどの見た目を自分好みに作り込む。"
+        }
+      ]
+    },
+    {
+      "title": "画面の読み込み・応答速度",
+      "snippets": [
+        {
+          "title": "Perceived latency",
+          "content": "Perceived latency：実際の処理時間ではなく、ユーザーが体感する待ち時間。"
+        },
+        {
+          "title": "★ Optimistic UI",
+          "content": "Optimistic UI：サーバーの応答を待たず、成功を見込んで画面を更新し、失敗時には修正する。"
+        },
+        {
+          "title": "★ Progressive loading",
+          "content": "Progressive loading：画面全体の読み込み完了を待たず、準備できた部分から段階的に表示する。"
+        },
+        {
+          "title": "★ Skeleton screen",
+          "content": "Skeleton screen：読み込み中に、コンテンツの形を模した仮の枠などを表示する。"
+        },
+        {
+          "title": "Lazy loading",
+          "content": "Lazy loading：必要になった時点でデータや画像などを読み込む。"
+        },
+        {
+          "title": "★ Streaming rendering",
+          "content": "Streaming rendering：サーバー側で生成できた部分から順次送信し、画面に表示する。"
+        },
+        {
+          "title": "Debounce",
+          "content": "Debounce：入力が一定時間止まってから処理を実行する。"
+        },
+        {
+          "title": "Throttle",
+          "content": "Throttle：連続する操作の処理頻度に上限を設ける。"
+        }
+      ]
+    },
+    {
+      "title": "並行処理・データの整合性",
+      "snippets": [
+        {
+          "title": "Liveness",
+          "content": "Liveness：処理がいつか前に進むことを保証する性質。"
+        },
+        {
+          "title": "Deadlock freedom",
+          "content": "Deadlock freedom：複数の処理が互いに待ち続けて停止する状態が起きない性質。"
+        },
+        {
+          "title": "Linearizability",
+          "content": "Linearizability：並行する操作が、実時間の順序を守りながら一つずつ瞬時に実行されたように見える性質。"
+        }
+      ]
+    },
+    {
+      "title": "テスト・品質保証",
+      "snippets": [
+        {
+          "title": "★ Test oracle",
+          "content": "Test oracle：テスト対象の結果が正しいか判断するための基準。"
+        },
+        {
+          "title": "★ Golden testing",
+          "content": "Golden testing：期待する出力を保存し、新しい出力との差分を検出する。"
+        },
+        {
+          "title": "★ Tautological tests",
+          "content": "Tautological tests：条件が自明に成立するなど、実質的に正しさを検証できていないテスト。"
+        },
+        {
+          "title": "Vacuously true",
+          "content": "Vacuously true：条件に該当する対象が存在しないため、論理的に真となること。"
+        },
+        {
+          "title": "Bit-for-bit identical",
+          "content": "Bit-for-bit identical：出力がビット単位で完全に一致すること。"
+        },
+        {
+          "title": "★ Property-based testing",
+          "content": "Property-based testing：個別の期待値ではなく、どの入力でも成立すべき性質を大量の入力で検証する。"
+        },
+        {
+          "title": "★ Mutation testing",
+          "content": "Mutation testing：意図的にコードへ変更を加え、既存のテストがその変更を検知できるか確認する。"
+        },
+        {
+          "title": "★ Differential testing",
+          "content": "Differential testing：同じ入力を複数の実装に与え、出力を比較する。"
+        },
+        {
+          "title": "★ Metamorphic testing",
+          "content": "Metamorphic testing：入力を変化させたとき、出力が期待する関係を満たすか検証する。"
+        },
+        {
+          "title": "Fuzz testing",
+          "content": "Fuzz testing：大量の自動生成された入力を与え、異常終了や想定外の挙動を探す。"
+        },
+        {
+          "title": "★ Contract testing",
+          "content": "Contract testing：システム間で取り決めた入出力の仕様が守られているか検証する。"
+        },
+        {
+          "title": "Negative testing",
+          "content": "Negative testing：不正な入力や操作が正しく拒否されるか検証する。"
+        },
+        {
+          "title": "Boundary value analysis",
+          "content": "Boundary value analysis：最大値・最小値・その前後など、条件の境界を重点的に検証する。"
+        },
+        {
+          "title": "Flaky test",
+          "content": "Flaky test：コードを変更していないのに、成功したり失敗したりするテスト。"
+        },
+        {
+          "title": "Shrinking",
+          "content": "Shrinking：テストが失敗した入力を、失敗が再現するより小さな入力まで縮小する。"
+        }
+      ]
+    },
+    {
+      "title": "コード・型・データ構造の設計",
+      "snippets": [
+        {
+          "title": "Preemptive pluralization",
+          "content": "Preemptive pluralization：将来複数になりそうな要素を、最初から複数扱えるように設計する。"
+        },
+        {
+          "title": "★ Make impossible states unrepresentable",
+          "content": "Make impossible states unrepresentable：不正な状態を型やデータ構造で表現できないようにする。"
+        },
+        {
+          "title": "★ Parse, don't validate",
+          "content": "Parse, don't validate：外部からの入力を検証済みの型へ変換し、後続の処理で同じ検証を繰り返さない。"
+        },
+        {
+          "title": "★ Invariant",
+          "content": "Invariant：処理の前後など、定められた時点で必ず成立していなければならない条件。"
+        },
+        {
+          "title": "★ Typestate",
+          "content": "Typestate：現在の状態によって実行可能な操作を型で制限する。"
+        },
+        {
+          "title": "Branded types",
+          "content": "Branded types：同じ文字列型でも、ユーザーIDと商品IDなどを異なる型として扱う。"
+        },
+        {
+          "title": "Smart constructor",
+          "content": "Smart constructor：正しい値でなければオブジェクトを生成できないようにする。"
+        },
+        {
+          "title": "★ Discriminated union",
+          "content": "Discriminated union：状態を識別する共通の項目を持たせ、状態ごとに異なるデータ構造を定義する。"
+        },
+        {
+          "title": "Total function",
+          "content": "Total function：定義された入力の範囲で、必ず結果を返す関数。"
+        },
+        {
+          "title": "Immutability",
+          "content": "Immutability：一度作成したデータを直接変更せず、新しいデータとして作成する。"
+        },
+        {
+          "title": "★ Explicit errors",
+          "content": "Explicit errors：失敗する可能性を隠さず、戻り値の型などで明示する。"
+        }
+      ]
+    },
+    {
+      "title": "障害対策・信頼性",
+      "snippets": [
+        {
+          "title": "★ Graceful degradation",
+          "content": "Graceful degradation：一部の機能が壊れても、残りの機能でサービスを継続する。"
+        },
+        {
+          "title": "★ Idempotency",
+          "content": "Idempotency：同じ操作を複数回実行しても、最終的な結果が変わらないようにする。"
+        },
+        {
+          "title": "★ Circuit breaker",
+          "content": "Circuit breaker：障害が続いているサービスへの接続を一時的に停止する。"
+        },
+        {
+          "title": "Bulkhead",
+          "content": "Bulkhead：システムの資源を分離し、一部の障害が全体に波及しないようにする。"
+        },
+        {
+          "title": "Retry",
+          "content": "Retry：一時的なエラーが発生した処理を再試行する。"
+        },
+        {
+          "title": "Exponential backoff",
+          "content": "Exponential backoff：再試行するたびに待ち時間を指数関数的に長くする。"
+        },
+        {
+          "title": "Jitter",
+          "content": "Jitter：待ち時間にランダム性を加え、複数の処理が同時に再試行することを防ぐ。"
+        },
+        {
+          "title": "Queue-based load leveling",
+          "content": "Queue-based load leveling：処理要求を一時的に蓄積し、負荷を平準化する。"
+        },
+        {
+          "title": "Dead letter queue",
+          "content": "Dead letter queue：正常に処理できなかったメッセージを隔離し、後から調査できるようにする。"
+        },
+        {
+          "title": "Compensating transaction",
+          "content": "Compensating transaction：途中まで成功した処理の影響を、別の処理によって打ち消す。"
+        },
+        {
+          "title": "Rate limiting",
+          "content": "Rate limiting：一定時間内に受け付けるリクエスト数を制限する。"
+        }
+      ]
+    },
+    {
+      "title": "リリース・移植・システム移行",
+      "snippets": [
+        {
+          "title": "Blue-green deployment",
+          "content": "Blue-green deployment：新旧の環境を用意し、接続先を切り替えて更新する。"
+        },
+        {
+          "title": "★ Feature flags",
+          "content": "Feature flags：コードの公開と、ユーザーへの機能公開を分離する。"
+        },
+        {
+          "title": "★ Strangler fig pattern",
+          "content": "Strangler fig pattern：古いシステムを一度に置き換えず、機能単位で新しい実装へ移行する。"
+        },
+        {
+          "title": "★ Branch by abstraction",
+          "content": "Branch by abstraction：共通の接続部分を設け、新旧の実装を切り替えられるようにする。"
+        },
+        {
+          "title": "★ Expand and contract",
+          "content": "Expand and contract：新しい構造を追加し、移行が完了してから古い構造を削除する。"
+        },
+        {
+          "title": "Canary deployment",
+          "content": "Canary deployment：一部のユーザーなどに新しいバージョンを提供し、問題がなければ対象を広げる。"
+        },
+        {
+          "title": "Rolling deployment",
+          "content": "Rolling deployment：稼働中のサーバーを順番に新しいバージョンへ更新する。"
+        },
+        {
+          "title": "Dual write",
+          "content": "Dual write：移行期間中、新旧両方のデータ構造へ書き込む。"
+        },
+        {
+          "title": "Backfill",
+          "content": "Backfill：既存のデータを新しいデータ構造へ補充・移行する。"
+        },
+        {
+          "title": "Rollback",
+          "content": "Rollback：変更によって問題が発生した場合に、以前の状態へ戻す。"
+        }
+      ]
+    },
+    {
+      "title": "AIエージェント開発・評価・最適化",
+      "snippets": [
+        {
+          "title": "★ Instruction ablation",
+          "content": "Instruction ablation：AIへの指示を部分的に取り除き、性能を比較して指示の必要性を判断する。"
+        },
+        {
+          "title": "★ Harness engineering",
+          "content": "Harness engineering：AI本体ではなく、指示・ツール・実行環境・検証の仕組みを整えて性能を高める。"
+        },
+        {
+          "title": "★ Context engineering",
+          "content": "Context engineering：AIに渡す指示、履歴、資料、ツールなどの情報を適切に管理する。"
+        },
+        {
+          "title": "Context rot",
+          "content": "Context rot：AIに与える情報量が増えることで、情報の取得や判断の精度が低下する現象。"
+        },
+        {
+          "title": "★ Just-in-time context",
+          "content": "Just-in-time context：すべての情報を事前に渡さず、必要になった時点で読み込ませる。"
+        },
+        {
+          "title": "Context compaction",
+          "content": "Context compaction：作業履歴を圧縮し、重要な情報を残しながらAIが扱う情報量を減らす。"
+        },
+        {
+          "title": "★ Agent evals",
+          "content": "Agent evals：AIエージェントの成果や行動を、再利用可能な評価基準で測定する。"
+        },
+        {
+          "title": "Orchestrator-workers",
+          "content": "Orchestrator-workers：管理役のAIが作業を分割し、担当するAIへ割り振る。"
+        },
+        {
+          "title": "★ Evaluator-optimizer",
+          "content": "Evaluator-optimizer：成果物を作るAIと評価するAIを分け、評価結果を基に改善を繰り返す。"
+        },
+        {
+          "title": "Hill climbing",
+          "content": "Hill climbing：小さな変更を試し、評価が改善する方向へ進み続ける。"
+        }
+      ]
+    }
+  ]
+}

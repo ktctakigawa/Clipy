@@ -43,6 +43,14 @@ Array order sets the menu order. Add `"enabled": false` to hide a folder or snip
 
 A valid empty `folders` array clears the snippet library. If the file is missing, invalid, or larger than 16 MiB, Clipy keeps the last working library available. Resolve file errors in the editor or select another file in Settings.
 
+### 同梱の開発用語集
+
+このフォークの初回起動時に定型文が空で、外部ファイルとの連携設定がなければ、ソフトウェア開発とAI開発の用語84語が9フォルダに登録されます。★はAIへの開発指示に使いやすい33語です。登録後は通常の定型文として編集・削除でき、次の起動でも編集結果が保たれます。
+
+初期用語や並び順は [DevelopmentGlossary.json](Clipy/Resources/DevelopmentGlossary.json) で変更できます。変更は、このソースからビルドしたアプリで初期登録するときに反映されます。
+
+この用語集を起動後もGitで管理するには、「設定 → 一般 → 定型文ファイル → 既存のファイルを使う…」で、クローンしたリポジトリ内の同じファイルを選びます。選択すると定型文一覧全体がその内容に切り替わり、以降はClipyでの編集とファイルでの編集が双方向に反映されます。
+
 ### Keyboard Shortcuts
 
 Use these default shortcuts while Clipy is running:

@@ -44,7 +44,7 @@ protocol SnippetRepositoryProtocol {
 }
 
 final class SnippetRepository: SnippetRepositoryProtocol {
-    private static let managedPathKey = "managedSnippetFilePath"
+    fileprivate static let managedPathKey = "managedSnippetFilePath"
     private let managedLock = NSLock()
     private let defaults: UserDefaults?
     private var fileURL: URL?
@@ -402,6 +402,15 @@ extension SnippetRepository {
 }
 
 private extension SnippetRepository {
+    static func insertFolderDetails(_ details: [SnippetFolderDetail], into database: Database) throws {
+        for detail in details {
+            try SnippetFolder.insert { detail.folder }.execute(database)
+            for snippet in detail.snippets {
+                try Snippet.insert { snippet }.execute(database)
+            }
+        }
+    }
+
     struct ManagedWriteFailure: Error {
         let cause: Error
     }
@@ -419,12 +428,7 @@ private extension SnippetRepository {
         try database.write { database in
             try Snippet.delete().execute(database)
             try SnippetFolder.delete().execute(database)
-            for detail in details {
-                try SnippetFolder.insert { detail.folder }.execute(database)
-                for snippet in detail.snippets {
-                    try Snippet.insert { snippet }.execute(database)
-                }
-            }
+            try Self.insertFolderDetails(details, into: database)
         }
     }
 
@@ -525,5 +529,35 @@ extension DependencyValues {
 
     private enum SnippetRepositoryKey: DependencyKey {
         static let liveValue: any SnippetRepositoryProtocol = SnippetRepository(defaults: .standard)
+    }
+}
+
+struct BundledDevelopmentGlossary {
+    static let installedKey = "installedBundledDevelopmentGlossary"
+
+    @Dependency(\.defaultDatabase)
+    private var database
+
+    func install(defaults: UserDefaults = .standard, load: () throws -> Data = Self.loadResource) throws {
+        guard !defaults.bool(forKey: Self.installedKey) else { return }
+        if defaults.object(forKey: SnippetRepository.managedPathKey) != nil {
+            defaults.set(true, forKey: Self.installedKey)
+            return
+        }
+
+        try database.write { database in
+            guard try SnippetFolder.all.fetchOne(database) == nil else { return }
+            let snapshot = try ManagedSnippetFile.Snapshot.read(load())
+            guard !snapshot.details.isEmpty else { throw ManagedSnippetFileError.invalid }
+            try SnippetRepository.insertFolderDetails(snapshot.details, into: database)
+        }
+        defaults.set(true, forKey: Self.installedKey)
+    }
+
+    private static func loadResource() throws -> Data {
+        guard let url = Bundle.main.url(forResource: "DevelopmentGlossary", withExtension: "json") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try Data(contentsOf: url)
     }
 }

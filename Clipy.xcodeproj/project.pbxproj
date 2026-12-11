@@ -54,6 +54,7 @@
 		C57447272FD09FD9000D64D3 /* RealmConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57447252FD09FD9000D64D3 /* RealmConfiguration.swift */; };
 		C574472C2FD13ADF000D64D3 /* FirebaseCrashlytics in Frameworks */ = {isa = PBXBuildFile; productRef = C574472B2FD13ADF000D64D3 /* FirebaseCrashlytics */; };
 		C574472F2FD13FD9000D64D3 /* FirebaseAnalyticsCore in Frameworks */ = {isa = PBXBuildFile; productRef = C574472E2FD13FD9000D64D3 /* FirebaseAnalyticsCore */; };
+		D74A00010000000000000002 /* DevelopmentGlossary.json in Resources */ = {isa = PBXBuildFile; fileRef = D74A00010000000000000001 /* DevelopmentGlossary.json */; };
 		C576AD7C2FBD345000B71213 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = C576AD7B2FBD345000B71213 /* Localizable.xcstrings */; };
 		C587AF512FBF4E040043D5E7 /* SQLiteData in Frameworks */ = {isa = PBXBuildFile; productRef = C587AF502FBF4E040043D5E7 /* SQLiteData */; };
 		C58E0A822FDAB5B100B3A901 /* ClipyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = C58E0A812FDAB5B100B3A901 /* ClipyApp.swift */; };
@@ -206,6 +207,7 @@
 		C574471D2FD09FC6000D64D3 /* CPYFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CPYFolder.swift; sourceTree = "<group>"; };
 		C574471E2FD09FC6000D64D3 /* CPYSnippet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CPYSnippet.swift; sourceTree = "<group>"; };
 		C57447252FD09FD9000D64D3 /* RealmConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealmConfiguration.swift; sourceTree = "<group>"; };
+		D74A00010000000000000001 /* DevelopmentGlossary.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = DevelopmentGlossary.json; sourceTree = "<group>"; };
 		C576AD7B2FBD345000B71213 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		C58E0A812FDAB5B100B3A901 /* ClipyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipyApp.swift; sourceTree = "<group>"; };
 		C599B2313015B12300F563A6 /* Sparkle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sparkle.swift; sourceTree = "<group>"; };
@@ -595,6 +597,7 @@
 		FA06D2D21DD882BD002FB7C2 /* Resources */ = {
 			isa = PBXGroup;
 			children = (
+				D74A00010000000000000001 /* DevelopmentGlossary.json */,
 				C576AD7B2FBD345000B71213 /* Localizable.xcstrings */,
 				F51111113040000100000001 /* Settings.xcstrings */,
 				FA1DB48F1DDCA5D9007F95C8 /* Assets.xcassets */,
@@ -929,6 +932,7 @@
 				FA6DD5141C7DEDB600317E73 /* (null) in Resources */,
 				FA1DB4901DDCA5D9007F95C8 /* Assets.xcassets in Resources */,
 				FA6DD5151C7DEDB600317E73 /* (null) in Resources */,
+				D74A00010000000000000002 /* DevelopmentGlossary.json in Resources */,
 				C576AD7C2FBD345000B71213 /* Localizable.xcstrings in Resources */,
 				F51111123040000100000001 /* Settings.xcstrings in Resources */,
 				FA1DB4941DDCB22C007F95C8 /* dsa_pub.pem in Resources */,

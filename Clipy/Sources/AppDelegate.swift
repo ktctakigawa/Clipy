@@ -152,6 +152,11 @@ extension AppDelegate: NSApplicationDelegate {
         guard !isTesting else { return }
 
         AppMigrator().run()
+        do {
+            try BundledDevelopmentGlossary().install()
+        } catch {
+            NSLog("Could not install the bundled development glossary.")
+        }
 
         // SDKs
         firebase.configure()
