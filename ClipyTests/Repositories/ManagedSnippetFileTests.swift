@@ -9,11 +9,13 @@ import Testing
 @Suite(.dependencies { try $0.bootstrapDatabase() })
 @MainActor
 struct ManagedSnippetFileTests {
-    private final class Fixture {
+    final class Fixture {
         let directory: URL
         let suite = "ClipyTests.snippets.\(UUID().uuidString)"
         let defaults: UserDefaults
         var file: URL { directory.appendingPathComponent("snippets.json") }
+        var defaultFolder: URL { directory.appendingPathComponent(".clipy", isDirectory: true) }
+        var defaultFile: URL { defaultFolder.appendingPathComponent("snippets.json") }
 
         init() throws {
             directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
@@ -57,11 +59,11 @@ struct ManagedSnippetFileTests {
         }
     }
 
-    private static let original = #"""
+    static let original = #"""
     {"version":1,"folders":[{"title":"仕事","snippets":[{"title":"挨拶","content":"こんにちは\n世界","enabled":false}]},{"title":"空","snippets":[],"enabled":false}]}
     """#
-    private static let replacement = #"{"version":1,"folders":[{"title":"家庭","snippets":[{"title":"予定","content":"明日"}]}]}"#
-    private static let empty = #"{"version":1,"folders":[]}"#
+    static let replacement = #"{"version":1,"folders":[{"title":"家庭","snippets":[{"title":"予定","content":"明日"}]}]}"#
+    static let empty = #"{"version":1,"folders":[]}"#
 
     @Test
     func handWrittenFileIsReadVerbatimAndEditsRoundTrip() throws {

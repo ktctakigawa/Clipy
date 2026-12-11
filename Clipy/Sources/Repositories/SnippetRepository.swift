@@ -11,6 +11,7 @@
 //
 
 import Combine
+import Darwin
 import Dependencies
 import Foundation
 import SQLiteData
@@ -18,6 +19,7 @@ import SQLiteData
 protocol SnippetRepositoryProtocol {
     var managedFileURL: URL? { get }
     var managedFileError: String? { get }
+    func prepareDefaultSnippetFile()
     func createManagedFile(at url: URL) throws
     func openManagedFile(at url: URL) throws
     func ensureManagedFolderID(_ id: SnippetFolder.ID) throws
@@ -45,9 +47,11 @@ protocol SnippetRepositoryProtocol {
 
 final class SnippetRepository: SnippetRepositoryProtocol {
     fileprivate static let managedPathKey = "managedSnippetFilePath"
+    private static let defaultFileKey = "managedSnippetFileUsesDefaultLocation"
     private let managedLock = NSLock()
     private let defaults: UserDefaults?
     private var fileURL: URL?
+    private var usesDefaultLocation = false
     private var fileError: String?
     private var snapshot: ManagedSnippetFile.Snapshot?
     private var observedFile: ManagedSnippetFile.Fingerprint?
@@ -58,6 +62,7 @@ final class SnippetRepository: SnippetRepositoryProtocol {
         self.defaults = defaults
         if let path = defaults?.string(forKey: Self.managedPathKey) {
             fileURL = URL(fileURLWithPath: path)
+            usesDefaultLocation = defaults?.bool(forKey: Self.defaultFileKey) ?? false
             reloadManagedFileIfNeeded()
         }
         if monitorsFile, defaults != nil {
@@ -301,19 +306,52 @@ final class SnippetRepository: SnippetRepositoryProtocol {
 }
 
 extension SnippetRepository {
+    func prepareDefaultSnippetFile() {
+        prepareDefaultSnippetFile(in: FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    func prepareDefaultSnippetFile(in home: URL) {
+        guard let defaults else { return }
+        let shouldReload = managedLock.withLock {
+            guard fileURL == nil, defaults.object(forKey: Self.managedPathKey) == nil else { return false }
+
+            let trustedHome = home.resolvingSymlinksInPath().standardizedFileURL
+            let directory = trustedHome.appendingPathComponent(".clipy", isDirectory: true)
+            let url = directory.appendingPathComponent("snippets.json")
+            do {
+                try Self.validatePrivateDirectory(at: trustedHome)
+                let createdDirectory = mkdir(directory.path, 0o700) == 0
+                if !createdDirectory, errno != EEXIST { throw DefaultDirectoryError.unsafe }
+                try Self.validatePrivateDirectory(at: directory, newlyCreated: createdDirectory)
+                var info = stat()
+                if lstat(url.path, &info) == 0 {
+                    // Remember the path even when the file needs repair. A later reload
+                    // can adopt valid data without risking the existing SQLite cache.
+                    associate(url, snapshot: nil, usesDefaultLocation: true)
+                    return true
+                }
+                guard errno == ENOENT else { throw ManagedSnippetFileError.unavailable }
+                try BundledDevelopmentGlossary().install(defaults: defaults)
+                do {
+                    try createManagedFileLocked(at: url, usesDefaultLocation: true)
+                } catch {
+                    // Another process can create the default file after the initial check.
+                    guard lstat(url.path, &info) == 0 else { throw error }
+                    associate(url, snapshot: nil, usesDefaultLocation: true)
+                    return true
+                }
+            } catch {
+                fileError = error.localizedDescription
+            }
+            return false
+        }
+        if shouldReload { reloadManagedFileIfNeeded() }
+        postManagedNotification(.managedSnippetFileStatusChanged)
+    }
+
     func createManagedFile(at url: URL) throws {
-        let url = url.standardizedFileURL
         try managedLock.withLock {
-            let details = try database.read { try Self.fetchFolderDetails($0) }
-            let document = ManagedSnippetFile(
-                details: details,
-                folderIDs: Set(details.map(\.folder.id.rawValue)),
-                snippetIDs: []
-            )
-            let bytes = try document.encoded()
-            _ = try ManagedSnippetFile.Snapshot.read(bytes)
-            try ManagedSnippetFile.create(bytes, at: url)
-            associate(url, snapshot: .init(bytes: bytes, document: document, details: details))
+            try createManagedFileLocked(at: url.standardizedFileURL)
         }
         postManagedNotification(.managedSnippetFileStatusChanged)
     }
@@ -336,8 +374,9 @@ extension SnippetRepository {
             try managedLock.withLock {
                 guard let url = fileURL else { return }
                 guard let snapshot else { throw ManagedSnippetFileError.unavailable }
+                try validateManagedFileParent(at: url)
                 // Verify even when the ID is already in the file, in case the folder just changed.
-                guard try ManagedSnippetFile.read(at: url).bytes == snapshot.bytes else {
+                guard try ManagedSnippetFile.read(at: url, ownerControlled: usesDefaultLocation).bytes == snapshot.bytes else {
                     throw ManagedSnippetFileError.changed
                 }
                 guard snapshot.details.contains(where: { $0.folder.id == id }) else {
@@ -363,6 +402,7 @@ extension SnippetRepository {
             guard let fileURL else { return (reloaded: false, statusChanged: false) }
             let previousError = fileError
             do {
+                try validateManagedFileParent(at: fileURL)
                 let fingerprint = try ManagedSnippetFile.fingerprint(at: fileURL)
                 if let invalidFile, fingerprint == invalidFile.fingerprint {
                     fileError = invalidFile.message
@@ -372,7 +412,7 @@ extension SnippetRepository {
                 var reloaded = false
                 if fingerprint != observedFile {
                     do {
-                        let file = try ManagedSnippetFile.read(at: fileURL)
+                        let file = try ManagedSnippetFile.read(at: fileURL, ownerControlled: usesDefaultLocation)
                         if file.bytes != snapshot?.bytes {
                             let newSnapshot = try ManagedSnippetFile.Snapshot.read(file.bytes)
                             if snapshot?.matches(newSnapshot.details) != true {
@@ -382,6 +422,9 @@ extension SnippetRepository {
                             snapshot = newSnapshot
                         }
                         observedFile = file.fingerprint
+                        if usesDefaultLocation {
+                            defaults?.set(true, forKey: BundledDevelopmentGlossary.installedKey)
+                        }
                     } catch let error as ManagedSnippetFileError where error.canCacheForUnchangedFile {
                         if (try? ManagedSnippetFile.fingerprint(at: fileURL)) == fingerprint {
                             invalidFile = (fingerprint, error.localizedDescription)
@@ -415,12 +458,51 @@ private extension SnippetRepository {
         let cause: Error
     }
 
-    func associate(_ url: URL, snapshot: ManagedSnippetFile.Snapshot) {
+    enum DefaultDirectoryError: LocalizedError {
+        case unsafe
+
+        var errorDescription: String? {
+            String(localized: "Clipy could not use the default folder ~/.clipy. It must be a real directory owned by you and writable only by you.")
+        }
+    }
+
+    static func validatePrivateDirectory(at url: URL, newlyCreated: Bool = false) throws {
+        guard ManagedSnippetFile.isOwnerControlledDirectory(at: url, newlyCreated: newlyCreated) else {
+            throw DefaultDirectoryError.unsafe
+        }
+    }
+
+    func validateManagedFileParent(at url: URL) throws {
+        if usesDefaultLocation {
+            try Self.validatePrivateDirectory(at: url.deletingLastPathComponent().deletingLastPathComponent())
+            try Self.validatePrivateDirectory(at: url.deletingLastPathComponent())
+        }
+    }
+
+    func createManagedFileLocked(at url: URL, usesDefaultLocation: Bool = false) throws {
+        let details = try database.read { try Self.fetchFolderDetails($0) }
+        let document = ManagedSnippetFile(
+            details: details,
+            folderIDs: Set(details.map(\.folder.id.rawValue)),
+            snippetIDs: []
+        )
+        let bytes = try document.encoded()
+        _ = try ManagedSnippetFile.Snapshot.read(bytes)
+        if usesDefaultLocation {
+            try Self.validatePrivateDirectory(at: url.deletingLastPathComponent())
+        }
+        try ManagedSnippetFile.create(bytes, at: url)
+        associate(url, snapshot: .init(bytes: bytes, document: document, details: details), usesDefaultLocation: usesDefaultLocation)
+    }
+
+    func associate(_ url: URL, snapshot: ManagedSnippetFile.Snapshot?, usesDefaultLocation: Bool = false) {
         fileURL = url
+        self.usesDefaultLocation = usesDefaultLocation
         self.snapshot = snapshot
         observedFile = nil
         invalidFile = nil
         fileError = nil
+        defaults?.set(usesDefaultLocation, forKey: Self.defaultFileKey)
         defaults?.set(url.path, forKey: Self.managedPathKey)
     }
 
@@ -443,7 +525,8 @@ private extension SnippetRepository {
                 var savedSnapshot: ManagedSnippetFile.Snapshot?
                 do {
                     guard let snapshot else { throw ManagedSnippetFileError.unavailable }
-                    guard try ManagedSnippetFile.read(at: url).bytes == snapshot.bytes else {
+                    try validateManagedFileParent(at: url)
+                    guard try ManagedSnippetFile.read(at: url, ownerControlled: usesDefaultLocation).bytes == snapshot.bytes else {
                         throw ManagedSnippetFileError.changed
                     }
                     let result = try database.write { database in
@@ -489,7 +572,8 @@ private extension SnippetRepository {
         let document = ManagedSnippetFile(details: details, folderIDs: folderIDs, snippetIDs: snippetIDs)
         let bytes = try document.encoded()
         _ = try ManagedSnippetFile.Snapshot.read(bytes)
-        try ManagedSnippetFile.replace(bytes, at: url, expected: expected)
+        try validateManagedFileParent(at: url)
+        try ManagedSnippetFile.replace(bytes, at: url, expected: expected, ownerControlled: usesDefaultLocation)
         return .init(bytes: bytes, document: document, details: details)
     }
 

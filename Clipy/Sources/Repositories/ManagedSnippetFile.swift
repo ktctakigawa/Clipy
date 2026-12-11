@@ -13,6 +13,7 @@ enum ManagedSnippetFileError: LocalizedError {
     case duplicateID
     case unavailable
     case notRegularFile
+    case unsafeDefaultFile
     case invalid
     case tooLarge
     case changed
@@ -21,7 +22,7 @@ enum ManagedSnippetFileError: LocalizedError {
     var canCacheForUnchangedFile: Bool {
         switch self {
         case .unsupportedVersion, .duplicateID, .invalid, .tooLarge: true
-        case .unavailable, .notRegularFile, .changed, .cannotWrite: false
+        case .unavailable, .notRegularFile, .unsafeDefaultFile, .changed, .cannotWrite: false
         }
     }
 
@@ -35,6 +36,8 @@ enum ManagedSnippetFileError: LocalizedError {
             String(localized: "The snippet file is missing or unreadable.")
         case .notRegularFile:
             String(localized: "Choose a regular snippet file. Symbolic links and special files are not supported.")
+        case .unsafeDefaultFile:
+            String(localized: "The default snippet file must be owned by you and writable only by you.")
         case .invalid:
             String(localized: "The snippet file is not valid JSON or is missing required fields.")
         case .tooLarge:
@@ -250,9 +253,9 @@ struct ManagedSnippetFile: Codable {
         return try Fingerprint(info)
     }
 
-    static func read(at url: URL) throws -> (bytes: Data, fingerprint: Fingerprint) {
+    static func read(at url: URL, ownerControlled: Bool = false) throws -> (bytes: Data, fingerprint: Fingerprint) {
         try withSourceFile(at: url) { file in
-            try read(file, at: url)
+            try read(file, at: url, ownerControlled: ownerControlled)
         }
     }
 
@@ -269,11 +272,19 @@ struct ManagedSnippetFile: Codable {
         return try perform(file)
     }
 
-    private static func read(_ file: FileHandle, at url: URL) throws -> (bytes: Data, fingerprint: Fingerprint) {
+    private static func read(
+        _ file: FileHandle, at url: URL, ownerControlled: Bool
+    ) throws -> (bytes: Data, fingerprint: Fingerprint) {
         let descriptor = file.fileDescriptor
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { throw ManagedSnippetFileError.unavailable }
         let before = try Fingerprint(info)
+        if ownerControlled {
+            guard info.st_uid == geteuid(), info.st_mode & 0o022 == 0,
+                  hasNoWriteGrants(descriptor) else {
+                throw ManagedSnippetFileError.unsafeDefaultFile
+            }
+        }
         try validateSize(before.size)
         let bytes: Data
         do {
@@ -295,12 +306,14 @@ struct ManagedSnippetFile: Codable {
         }
     }
 
-    static func replace(_ bytes: Data, at url: URL, expected: Data) throws {
+    static func replace(_ bytes: Data, at url: URL, expected: Data, ownerControlled: Bool = false) throws {
         try withStagingFile(for: url, bytes: bytes) { stagingURL, stagingDescriptor in
             try withSourceFile(at: url) { source in
-                let current = try read(source, at: url)
+                let current = try read(source, at: url, ownerControlled: ownerControlled)
                 guard current.bytes == expected else { throw ManagedSnippetFileError.changed }
-                try preserveSecurity(from: source.fileDescriptor, to: stagingDescriptor, current.fingerprint)
+                if !ownerControlled {
+                    try preserveSecurity(from: source.fileDescriptor, to: stagingDescriptor, current.fingerprint)
+                }
                 guard try fingerprint(at: url) == current.fingerprint else {
                     throw ManagedSnippetFileError.changed
                 }
@@ -334,6 +347,60 @@ struct ManagedSnippetFile: Codable {
         }
     }
 
+    static func isOwnerControlledDirectory(at url: URL, newlyCreated: Bool = false) -> Bool {
+        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o022 == 0 else {
+            return false
+        }
+        if newlyCreated {
+            guard clearACL(descriptor), fchmod(descriptor, 0o700) == 0 else { return false }
+        }
+        guard hasNoWriteGrants(descriptor) else { return false }
+        var current = stat()
+        return lstat(url.path, &current) == 0 && current.st_dev == info.st_dev && current.st_ino == info.st_ino
+    }
+
+    private static func clearACL(_ descriptor: Int32) -> Bool {
+        guard let acl = acl_init(0) else { return false }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        return acl_set_fd_np(descriptor, acl, ACL_TYPE_EXTENDED) == 0
+    }
+
+    private static func hasNoWriteGrants(_ descriptor: Int32) -> Bool {
+        guard let acl = acl_get_fd_np(descriptor, ACL_TYPE_EXTENDED) else { return errno == ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        let writePermissions = [
+            ACL_WRITE_DATA, ACL_APPEND_DATA, ACL_DELETE, ACL_DELETE_CHILD, ACL_WRITE_ATTRIBUTES,
+            ACL_WRITE_EXTATTRIBUTES, ACL_WRITE_SECURITY, ACL_CHANGE_OWNER
+        ]
+        var entry: acl_entry_t?
+        var entryID = Int32(ACL_FIRST_ENTRY.rawValue)
+        while acl_get_entry(acl, entryID, &entry) == 0 {
+            entryID = Int32(ACL_NEXT_ENTRY.rawValue)
+            guard let entry else { return false }
+            var tag = ACL_UNDEFINED_TAG
+            guard acl_get_tag_type(entry, &tag) == 0 else { return false }
+            if tag == ACL_EXTENDED_ALLOW {
+                var flags: acl_flagset_t?
+                guard acl_get_flagset_np(UnsafeMutableRawPointer(entry), &flags) == 0, let flags else { return false }
+                let inheritsOnly = acl_get_flag_np(flags, ACL_ENTRY_ONLY_INHERIT)
+                guard inheritsOnly >= 0 else { return false }
+                if inheritsOnly == 0 {
+                    var permissions: acl_permset_t?
+                    guard acl_get_permset(entry, &permissions) == 0, let permissions,
+                          writePermissions.allSatisfy({ acl_get_perm_np(permissions, $0) == 0 }) else {
+                        return false
+                    }
+                }
+            }
+        }
+        // Darwin reports EINVAL once the last entry of a valid ACL has been visited.
+        return errno == EINVAL
+    }
+
     private static func withStagingFile(
         for url: URL, bytes: Data, perform: (URL, Int32) throws -> Void
     ) throws {
@@ -342,11 +409,8 @@ struct ManagedSnippetFile: Codable {
             .appendingPathComponent(".clipy-snippets-\(UUID().uuidString)")
         guard mkdir(directory.path, 0o700) == 0 else { throw ManagedSnippetFileError.cannotWrite }
         defer { _ = rmdir(directory.path) }
-        // A shared parent can grant inherited access even with mode 0700. Remove these
-        // grants before a staging file exists, so it stays private until publication.
-        guard let privateACL = acl_init(0) else { throw ManagedSnippetFileError.cannotWrite }
-        defer { acl_free(UnsafeMutableRawPointer(privateACL)) }
-        guard acl_set_file(directory.path, ACL_TYPE_EXTENDED, privateACL) == 0 else {
+        // Remove inherited grants before any staging file exists.
+        guard isOwnerControlledDirectory(at: directory, newlyCreated: true) else {
             throw ManagedSnippetFileError.cannotWrite
         }
         let stagingURL = directory.appendingPathComponent("snippets")
@@ -358,6 +422,7 @@ struct ManagedSnippetFile: Codable {
             try? FileManager.default.removeItem(at: stagingURL)
         }
         do {
+            guard fchmod(descriptor, 0o600) == 0 else { throw ManagedSnippetFileError.cannotWrite }
             try file.write(contentsOf: bytes)
             try perform(stagingURL, descriptor)
         } catch let error as ManagedSnippetFileError {
