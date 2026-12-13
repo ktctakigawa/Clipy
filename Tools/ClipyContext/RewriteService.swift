@@ -77,14 +77,15 @@ extension ClipyContextService {
         targetName: String? = nil,
         verifyFocus: (() throws -> Void)? = nil
     ) throws -> String? {
+        guard let backend = selectedRewriteBackend else { throw RewriteError.invalidProvider }
         let request = try RewriteRequest.load(original)
         let focus = verifyFocus.map(RewriteDialogFocus.init(check:))
         try focus?.validate()
         let confirmationDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.confirmation
-        guard try confirmSubmission(request, targetName: targetName, deadline: confirmationDeadline, focus: focus) else { return nil }
+        guard try confirmSubmission(request, backend: backend, targetName: targetName, deadline: confirmationDeadline, focus: focus) else { return nil }
         try focus?.validate()
         let generationDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.generation
-        guard let result = try generatePreview(request, deadline: generationDeadline, focus: focus) else { return nil }
+        guard let result = try generatePreview(request, backend: backend, deadline: generationDeadline, focus: focus) else { return nil }
         try focus?.validate()
         let reviewDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.review
         guard let revised = try review(original: original, result: result, deadline: reviewDeadline, focus: focus),
@@ -95,12 +96,13 @@ extension ClipyContextService {
 
     private func confirmSubmission(
         _ request: RewriteRequest,
+        backend: RewriteBackend,
         targetName: String?,
         deadline: TimeInterval,
         focus: RewriteDialogFocus?
     ) throws -> Bool {
         let panel = RewritePanel(
-            stage: .confirmation(request: request, targetName: targetName),
+            stage: .confirmation(request: request, targetName: targetName, backend: backend),
             deadline: deadline
         )
         let response = presentPanel(panel, deadline: deadline, focus: focus)
@@ -111,17 +113,21 @@ extension ClipyContextService {
         return response == .alertFirstButtonReturn
     }
 
-    private func generatePreview(_ request: RewriteRequest, deadline: TimeInterval, focus: RewriteDialogFocus?) throws -> RewriteResult? {
+    private func generatePreview(_ request: RewriteRequest, backend: RewriteBackend, deadline: TimeInterval, focus: RewriteDialogFocus?) throws -> RewriteResult? {
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw RewriteError.timedOut }
         let state = Mutex<Result<RewriteResult, any Error>?>(nil)
         let operation = rewriteOperation
         let task = Task.detached(priority: .userInitiated) {
-            let result = Result { try operation(request, deadline) }
-            state.withLock { $0 = result }
+            do {
+                let result = try await operation(backend, request, deadline)
+                state.withLock { $0 = .success(result) }
+            } catch {
+                state.withLock { $0 = .failure(error) }
+            }
         }
         defer { task.cancel() }
 
-        let panel = RewritePanel(stage: .generation, deadline: deadline)
+        let panel = RewritePanel(stage: .generation(backend: backend), deadline: deadline)
         var result: Result<RewriteResult, any Error>?
         let response = presentPanel(panel, deadline: deadline, focus: focus) {
             result = state.withLock { $0 }

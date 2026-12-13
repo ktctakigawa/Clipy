@@ -72,8 +72,8 @@ private final class RewriteSurface: NSView {
 @MainActor
 final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
     enum Stage {
-        case confirmation(request: RewriteRequest, targetName: String?)
-        case generation
+        case confirmation(request: RewriteRequest, targetName: String?, backend: RewriteBackend)
+        case generation(backend: RewriteBackend)
         case review(original: String, result: RewriteResult)
     }
 
@@ -140,14 +140,14 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         let body: NSView
 
         switch stage {
-        case let .confirmation(request, targetName):
-            title = "Codexに送信する内容を確認"
+        case let .confirmation(request, targetName, backend):
+            title = backend.isOnDevice ? "Appleの端末内処理を確認" : "\(backend.displayName)に送信する内容を確認"
             subtitle = targetName == nil ? "選択した文章を書き換えます" : "現在の入力欄の全文を書き換えます"
             symbol = "text.page"
-            primary = primaryButton("送信して書き換える")
-            body = confirmation(request: request, targetName: targetName)
-        case .generation:
-            title = "Codexで書き換えています"
+            primary = primaryButton(backend.isOnDevice ? "端末内で書き換える" : "送信して書き換える")
+            body = confirmation(request: request, targetName: targetName, backend: backend)
+        case let .generation(backend):
+            title = "\(backend.displayName)で書き換えています"
             subtitle = "原文と用語の定義を照合しています"
             symbol = "sparkles"
             body = generating()
@@ -257,7 +257,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         return header
     }
 
-    private func confirmation(request: RewriteRequest, targetName: String?) -> NSView {
+    private func confirmation(request: RewriteRequest, targetName: String?, backend: RewriteBackend) -> NSView {
         let target = label(
             targetName.map { "対象アプリ　\($0)" } ?? "対象　サービスを開いたアプリの選択範囲",
             font: .systemFont(ofSize: 14, weight: .semibold)
@@ -265,17 +265,29 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         target.lineBreakMode = .byTruncatingTail
         let scope = targetName == nil ? "選択した文章" : "対象の入力欄の全文"
         let hasTerms = !request.terms.isEmpty
-        let details = hasTerms
-            ? "\(scope)と、Clipyの用語名・定義（\(request.glossaryScope)）をログイン済みのCodexに送信します。"
-            : "\(scope)をログイン済みのCodexに送信します。用語は送信されません。"
-        let copy = wrapping(details, width: bodyWidth)
+        let input = hasTerms ? "\(scope)と、Clipyの用語名・定義（\(request.glossaryScope)）" : scope
+        let details: String
+        switch backend {
+        case .apple:
+            details = "\(input)をこのMacで処理します。外部には送信しません。"
+        case .gemini:
+            details = "\(input)を専用キーで\(backend.submissionName)に送信します。利用枠を消費し、料金が発生する場合があります。"
+        case .codex, .claude:
+            details = "\(input)を\(backend.submissionName)に送信します。アカウントの利用枠を消費する場合があります。"
+        }
+        let localLimit = backend.isOnDevice && hasTerms
+            ? "用語集から関連候補を絞り、端末内モデルには原文と最大1件の定義を渡します。"
+            : ""
+        let emptyTerms = backend.isOnDevice ? "用語は使用しません。" : "用語は送信されません。"
+        let copy = wrapping(details + (hasTerms ? localLimit : emptyTerms), width: bodyWidth)
         let height = editorHeight(for: [request.original], width: bodyWidth, minimum: 120, maximum: 245)
         let (field, source) = editor(request.original, width: bodyWidth, height: height, editable: false)
         originEditor = source
         var content: [NSView] = [target, copy]
         if hasTerms {
             confirmationPreview = (source, NSAttributedString(attributedString: source.attributedString()), request)
-            let toggle = NSButton(title: "送信する用語を確認する", target: self, action: #selector(toggleConfirmationTerms(_:)))
+            let toggle = NSButton(title: backend.isOnDevice ? "使用する用語を確認する" : "送信する用語を確認する", target: self, action: #selector(toggleConfirmationTerms(_:)))
+            toggle.identifier = NSUserInterfaceItemIdentifier(backend.rawValue)
             toggle.keyEquivalent = ""
             toggle.bezelStyle = .rounded
             let note = wrapping("すべての有効フォルダから「用語名：説明」の形式の定型文を抽出します。依頼と無関係な定型文も含まれる場合があります。",
@@ -291,8 +303,9 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         showingConfirmationTerms.toggle()
         let text = showingConfirmationTerms ? confirmationTermText(for: preview.request) : preview.original
         preview.editor.textStorage?.setAttributedString(text)
-        preview.editor.setAccessibilityLabel(showingConfirmationTerms ? "送信する用語と定義" : "原文")
-        button.title = showingConfirmationTerms ? "原文に戻る" : "送信する用語を確認する"
+        let local = button.identifier?.rawValue == RewriteBackend.apple.rawValue
+        preview.editor.setAccessibilityLabel(showingConfirmationTerms ? (local ? "使用する用語と定義" : "送信する用語と定義") : "原文")
+        button.title = showingConfirmationTerms ? "原文に戻る" : (local ? "使用する用語を確認する" : "送信する用語を確認する")
         preview.editor.setSelectedRange(NSRange(location: 0, length: 0))
         preview.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
         if let scroll = preview.editor.enclosingScrollView {

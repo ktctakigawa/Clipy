@@ -85,7 +85,7 @@ enum SnippetSolutionGrounding {
             proposalWords.intersection(definitionWords).count >= 2
     }
 
-    private static func contentWords(_ text: String) -> Set<String> {
+    static func contentWords(_ text: String) -> Set<String> {
         var words: Set<String> = []
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = text

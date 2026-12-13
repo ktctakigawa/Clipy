@@ -26,7 +26,12 @@ private final class CandidateDocumentView: NSView {
 @MainActor
 final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var running = false
-    let rewriteOperation: @Sendable (RewriteRequest, TimeInterval) throws -> RewriteResult
+    let rewriteOperation: @Sendable (RewriteBackend, RewriteRequest, TimeInterval) async throws -> RewriteResult
+    private var backendMenuItem: NSMenuItem?
+
+    var selectedRewriteBackend: RewriteBackend? {
+        RewriteBackend.selected(UserDefaults.standard.object(forKey: RewriteBackend.preferenceKey))
+    }
     private var statusItem: NSStatusItem?
     private var rewriteHotKey: RewriteHotKey?
     private var hotKeyStatusItem: NSMenuItem?
@@ -38,12 +43,12 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var interruptionToken: UUID?
 
     override init() {
-        rewriteOperation = CodexRewrite.generate
+        rewriteOperation = { try await $0.generate($1, deadline: $2) }
         super.init()
     }
 
     init(rewriteOperation: @escaping @Sendable (RewriteRequest, TimeInterval) throws -> RewriteResult) {
-        self.rewriteOperation = rewriteOperation
+        self.rewriteOperation = { _, request, deadline in try rewriteOperation(request, deadline) }
         super.init()
     }
 
@@ -77,6 +82,20 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
         menu.addItem(accessSettings)
         accessibilitySettingsItem = accessSettings
         menu.addItem(.separator())
+
+        let backendItem = NSMenuItem(title: "書き換え先", action: nil, keyEquivalent: "")
+        let backends = NSMenu()
+        backends.autoenablesItems = false
+        for backend in RewriteBackend.allCases {
+            let item = NSMenuItem(title: backend.displayName, action: #selector(selectRewriteBackend(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = backend.rawValue
+            backends.addItem(item)
+        }
+        backendItem.submenu = backends
+        menu.addItem(backendItem)
+        backendMenuItem = backendItem
+        updateBackendMenu()
 
         let usage = NSMenuItem(title: "使い方と利用状況", action: #selector(showUsage), keyEquivalent: "")
         usage.target = self
@@ -123,6 +142,7 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     private func updateRewriteMenu() {
+        updateBackendMenu()
         let trusted = shortcutPermission.trusted == true
         if !trusted {
             hotKeyStatusItem?.title = "⌘⇧R　許可待ち"
@@ -147,6 +167,21 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
         accessibilityStatusItem?.title = trusted ? "アクセシビリティ　許可済み" : "アクセシビリティ　未許可"
         accessibilitySettingsItem?.isHidden = trusted
         accessibilitySettingsItem?.isEnabled = !running
+    }
+
+    private func updateBackendMenu() {
+        let selected = selectedRewriteBackend
+        backendMenuItem?.title = "書き換え先　\(selected?.displayName ?? "未選択")"
+        for item in backendMenuItem?.submenu?.items ?? [] {
+            item.state = (item.representedObject as? String) == selected?.rawValue ? .on : .off
+            item.isEnabled = !running
+        }
+    }
+
+    @objc private func selectRewriteBackend(_ item: NSMenuItem) {
+        guard !running, let raw = item.representedObject as? String, let backend = RewriteBackend(rawValue: raw) else { return }
+        UserDefaults.standard.set(backend.rawValue, forKey: RewriteBackend.preferenceKey)
+        updateBackendMenu()
     }
 
     @objc private func toggleRewriteHotKey() {
@@ -196,7 +231,7 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
             let status = ContextModel.isAvailable ? "端末内モデルを利用できます。" : "端末内モデルを利用できません。"
             showMessage(
                 "Clipyの文脈変換",
-                "入力欄にカーソルを置いて⌘⇧Rを押すと、全文の書き換えを始められます。送信前に対象と原文を確認でき、書き換え案を確定した場合だけ入力欄が置き換わります。初回はアクセシビリティの許可が必要です。許可後はClipy Contextが他のアプリより先に⌘⇧Rを受け取ります。元のショートカットを使うときは、Clipyのメニューから一時停止してください。\n\nChatGPTの入力欄を検出できない場合は、ChatGPTの支援機能を有効にします。取り消した後も、そのアプリを終了するまで支援機能が有効な場合があります。\n\n用語だけを提案する場合は、文章を選んでサービスメニューから「Clipyで文脈から用語を提案」を実行してください。\(status) 登録済みの用語は\(count)件です。"
+                "入力欄にカーソルを置いて⌘⇧Rを押すと、全文の書き換えを始められます。Clipyメニューの「書き換え先」でモデルを選べます。開始前に書き換え先と原文を確認でき、書き換え案を確定した場合だけ入力欄が置き換わります。初回はアクセシビリティの許可が必要です。許可後はClipy Contextが他のアプリより先に⌘⇧Rを受け取ります。元のショートカットを使うときは、Clipyのメニューから一時停止してください。\n\nChatGPTの入力欄を検出できない場合は、ChatGPTの支援機能を有効にします。取り消した後も、そのアプリを終了するまで支援機能が有効な場合があります。\n\n用語だけを提案する場合は、文章を選んでサービスメニューから「Clipyで文脈から用語を提案」を実行してください。\(status) 登録済みの用語は\(count)件です。"
             )
         } catch {
             showMessage("Clipyの設定を確認してください", friendlyMessage(for: error))
