@@ -39,9 +39,22 @@ struct CodexEvents {
             }
 
             func sentence(named entry: GlossaryTerm, terms: [GlossaryTerm], original: String) -> (text: String, condition: String)? {
-                guard let action = Self.phrase(action, terms: terms), !Self.hasNumber(action),
-                      SnippetSolutionGrounding.hasRelevantDefinition(for: action, term: entry),
-                      let primary = Self.hypothesis(condition, terms: terms) else { return nil }
+                guard let action = Self.phrase(action, terms: terms) else {
+                    SupplementDiagnostic.report?(.invalidPhrase)
+                    return nil
+                }
+                guard !Self.hasNumber(action) else {
+                    SupplementDiagnostic.report?(.unsafeNumber)
+                    return nil
+                }
+                guard SnippetSolutionGrounding.hasRelevantDefinition(for: action, term: entry) else {
+                    SupplementDiagnostic.report?(.definitionMismatch)
+                    return nil
+                }
+                guard let primary = Self.hypothesis(condition, terms: terms) else {
+                    SupplementDiagnostic.report?(.invalidCondition)
+                    return nil
+                }
                 let selected: String
                 if let normalized = Self.nextStageCondition(primary, original: original),
                    let checked = Self.hypothesis(normalized, terms: terms), !Self.hasNumber(checked) {
@@ -51,10 +64,18 @@ struct CodexEvents {
                         /第[0-9０-９〇零一二三四五六七八九十百千万]+|[0-9０-９〇零一二三四五六七八九十百千万]+(?:回|度|件|個|人|段|番|つ|項目)目/,
                         with: ""
                     )
-                    guard !Self.hasNumber(withoutOrdinals),
-                          let alternativeCondition,
-                          let alternative = Self.hypothesis(alternativeCondition, terms: terms),
-                          !Self.hasNumber(alternative) else { return nil }
+                    guard !Self.hasNumber(withoutOrdinals), let alternativeCondition else {
+                        SupplementDiagnostic.report?(.unsafeNumber)
+                        return nil
+                    }
+                    guard let alternative = Self.hypothesis(alternativeCondition, terms: terms) else {
+                        SupplementDiagnostic.report?(.invalidCondition)
+                        return nil
+                    }
+                    guard !Self.hasNumber(alternative) else {
+                        SupplementDiagnostic.report?(.unsafeNumber)
+                        return nil
+                    }
                     selected = alternative
                 } else {
                     selected = primary
@@ -106,18 +127,27 @@ struct CodexEvents {
 
         func supplement(original: String, rewrite: String, terms: [GlossaryTerm]) -> RewriteSupplement? {
             let excluded = /(?:調査|原因の特定|原因の確認|原因を調べる)(?:だけ|のみ)(?!では|でなく|ならず)|(?:提案|解決策|対策)(?:は|を|の提示は)?(?:不要|禁止|しないで|しないこと|出さないで)|提案を控えて/
-            guard original.firstMatch(of: excluded) == nil else { return nil }
+            guard original.firstMatch(of: excluded) == nil else {
+                SupplementDiagnostic.report?(.restricted)
+                return nil
+            }
             let methodLimited = /(?:使わないで|用いないで|使わず|変更しないで|変えないで|導入しないで|採用しないで|実装しないで|(?:は|を)禁止)/
             if original.firstMatch(of: methodLimited) != nil {
                 let requestsVerification = /(?:テスト|検証|確認|試験)(?:してください|しながら|してほしい|してもら|(?:を)?(?:お願い|行|実施)|だけ|のみ)/
                 let verifies = /テスト|検証|確認|試験/
                 let proposesChange = /導入|実装|採用|設定変更|書き換え|置き換え|切り替え|有効化|無効化|組み込|(?:変更|修正|追加|削除|設定|更新|改修)(?:して(?!いな)|し[、，]|する|を行|を試|してください)|(?:設定|画面|表示|処理)を変え|作り直|使って|使い[、，]|用いて/
                 guard case let .verification(addition) = content, original.contains(requestsVerification),
-                      addition.contains(verifies), !addition.contains(proposesChange) else { return nil }
+                      addition.contains(verifies), !addition.contains(proposesChange) else {
+                    SupplementDiagnostic.report?(.restricted)
+                    return nil
+                }
             }
             let wantsAlternatives = Self.requestsAlternatives(original)
             guard !quote.isEmpty, quote == quote.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let range = validatedAnchor(in: rewrite, wantsAlternatives: wantsAlternatives) else { return nil }
+                  let range = validatedAnchor(in: rewrite, wantsAlternatives: wantsAlternatives) else {
+                SupplementDiagnostic.report?(.quoteMismatch)
+                return nil
+            }
             let quote = String(rewrite[range])
             let ending = quote.reversed().drop { Self.closers.contains($0) }.first
             let separator: String
@@ -127,9 +157,19 @@ struct CodexEvents {
 
             func checkedSupplement(_ addition: String, reason: String) -> RewriteSupplement? {
                 guard !addition.isEmpty, !addition.contains(quote),
-                      !GlossaryTerm.hasGuidance(addition), !GlossaryTerm.hasGuidance(reason) else { return nil }
+                      !GlossaryTerm.hasGuidance(addition), !GlossaryTerm.hasGuidance(reason) else {
+                    SupplementDiagnostic.report?(.invalidPhrase)
+                    return nil
+                }
                 let supplement = RewriteSupplement(quote: quote, replacement: quote + separator + addition, reason: reason)
-                return supplement.range(in: rewrite) == range ? supplement : nil
+                guard supplement.range(in: rewrite) == range else {
+                    if let report = SupplementDiagnostic.report {
+                        report(RewriteResult.numbers(in: quote) == RewriteResult.numbers(in: supplement.replacement)
+                               ? .invalidSupplementRange : .unsafeNumber)
+                    }
+                    return nil
+                }
+                return supplement
             }
 
             switch content {
@@ -138,9 +178,15 @@ struct CodexEvents {
             case let .solution(candidates):
                 var accepted: (supplement: RewriteSupplement, text: String, name: String)?
                 for candidate in candidates {
-                    guard let entry = terms.first(where: { $0.name.utf8.elementsEqual(candidate.term.utf8) }),
-                          accepted?.name.utf8.elementsEqual(entry.name.utf8) != true,
-                          let sentence = candidate.sentence(named: entry, terms: terms, original: original) else { continue }
+                    guard let entry = terms.first(where: { $0.name.utf8.elementsEqual(candidate.term.utf8) }) else {
+                        SupplementDiagnostic.report?(.unknownTerm)
+                        continue
+                    }
+                    guard accepted?.name.utf8.elementsEqual(entry.name.utf8) != true else {
+                        SupplementDiagnostic.report?(.duplicateTerm)
+                        continue
+                    }
+                    guard let sentence = candidate.sentence(named: entry, terms: terms, original: original) else { continue }
                     let ownReason = candidates.count == 1 ? reason : "\(sentence.condition)、この方法が役立つ可能性があります。"
                     guard let supplement = checkedSupplement(sentence.text, reason: ownReason) else { continue }
                     if !wantsAlternatives { return supplement }
@@ -241,7 +287,9 @@ struct CodexEvents {
             self.rewrite = rewrite
             if body["supplement"] is NSNull {
                 supplement = nil
-            } else {
+                return
+            }
+            do {
                 guard let fields = body["supplement"] as? [String: Any],
                       let quote = fields["quote"] as? String,
                       let reason = fields["reason"] as? String else { throw RewriteError.invalidResponse }
@@ -260,6 +308,9 @@ struct CodexEvents {
                     throw RewriteError.invalidResponse
                 }
                 supplement = ProposedAddition(quote: quote, reason: reason, content: content)
+            } catch {
+                SupplementDiagnostic.report?(.invalidSupplementFormat)
+                throw error
             }
         }
     }
@@ -315,15 +366,18 @@ struct CodexEvents {
         return try Self.validated(message, original: original, terms: terms)
     }
 
-    static func validated(_ data: Data, request: RewriteRequest) throws -> RewriteResult {
+    static func validated(_ data: Data, request: RewriteRequest, reportNoProposal: Bool = true) throws -> RewriteResult {
         guard data.count <= CodexProcess.outputLimit else { throw RewriteError.invalidResponse }
-        return try validated(Message(data: data), original: request.original, terms: request.terms)
+        return try validated(Message(data: data), original: request.original, terms: request.terms, reportNoProposal: reportNoProposal)
     }
 
-    private static func validated(_ message: Message, original: String, terms: [GlossaryTerm]) throws -> RewriteResult {
+    private static func validated(_ message: Message, original: String, terms: [GlossaryTerm],
+                                  reportNoProposal: Bool = true) throws -> RewriteResult {
+        if reportNoProposal, message.supplement == nil { SupplementDiagnostic.report?(.noProposal) }
         guard !Self.reversesRestriction(in: original, rewrite: message.rewrite),
               Self.preservesGuidance(original: original, rewrite: message.rewrite),
               Self.preservesVerification(original: original, rewrite: message.rewrite) else {
+            SupplementDiagnostic.report?(.invalidBody)
             throw RewriteError.invalidResponse
         }
         if !terms.isEmpty, original != message.rewrite {
@@ -336,17 +390,28 @@ struct CodexEvents {
                 if case let .verification(addition) = message.supplement?.content {
                     let optionalNames = SnippetNameMatcher(addition)
                     guard !introducedNames.contains(where: { optionalNames.containsAnnotatedName($0.name) }) else {
+                        SupplementDiagnostic.report?(.invalidBody)
                         throw RewriteError.invalidResponse
                     }
                 }
                 guard let evidence = message.specifiedBehavior,
                       !evidence.isEmpty,
                       evidence == evidence.trimmingCharacters(in: .whitespacesAndNewlines),
-                      original.range(of: evidence, options: .literal) != nil else { throw RewriteError.invalidResponse }
+                      original.range(of: evidence, options: .literal) != nil else {
+                    SupplementDiagnostic.report?(.invalidBody)
+                    throw RewriteError.invalidResponse
+                }
             }
         }
         let supplement = message.supplement?.supplement(original: original, rewrite: message.rewrite, terms: terms)
-        return try RewriteResult(original: original, rewrite: message.rewrite, supplement: supplement)
+        do {
+            let result = try RewriteResult(original: original, rewrite: message.rewrite, supplement: supplement)
+            if result.supplement != nil { SupplementDiagnostic.report?(.accepted) }
+            return result
+        } catch RewriteError.invalidResponse {
+            SupplementDiagnostic.report?(.invalidBody)
+            throw RewriteError.invalidResponse
+        }
     }
 
     private static func preservesGuidance(original: String, rewrite: String) -> Bool {

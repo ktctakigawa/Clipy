@@ -27,6 +27,8 @@ private final class CandidateDocumentView: NSView {
 final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var running = false
     let rewriteOperation: @Sendable (RewriteBackend, RewriteRequest, TimeInterval) async throws -> RewriteResult
+    var lastRewriteDiagnosis: RewriteDiagnosis?
+    private var diagnosisMenuItem: NSMenuItem?
     private var backendMenuItem: NSMenuItem?
 
     var selectedRewriteBackend: RewriteBackend? {
@@ -97,6 +99,11 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
         backendMenuItem = backendItem
         updateBackendMenu()
 
+        let diagnosis = NSMenuItem(title: "前回の補足の判定…", action: #selector(showRewriteDiagnosis), keyEquivalent: "")
+        diagnosis.target = self
+        menu.addItem(diagnosis)
+        diagnosisMenuItem = diagnosis
+
         let usage = NSMenuItem(title: "使い方と利用状況", action: #selector(showUsage), keyEquivalent: "")
         usage.target = self
         menu.addItem(usage)
@@ -143,6 +150,7 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func updateRewriteMenu() {
         updateBackendMenu()
+        diagnosisMenuItem?.isEnabled = !running
         let trusted = shortcutPermission.trusted == true
         if !trusted {
             hotKeyStatusItem?.title = "⌘⇧R　許可待ち"
@@ -222,6 +230,17 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !running && !flag { showUsage() }
         return false
+    }
+
+    @objc private func showRewriteDiagnosis() {
+        guard !running else { return }
+        running = true
+        defer { running = false }
+        guard let diagnosis = lastRewriteDiagnosis else {
+            showMessage("補足の判定はまだありません", "入力欄で⌘⇧Rを押して書き換えを試してください。アプリを終了すると記録は消えます。")
+            return
+        }
+        showMessage(diagnosis.outcome.title, diagnosis.details)
     }
 
     @objc private func showUsage() {

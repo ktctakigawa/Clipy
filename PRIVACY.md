@@ -43,6 +43,13 @@ confirmation dialog. It defaults to Codex regardless of the menu selection.
 Use `--provider apple` to keep that command on device. The separate
 on-device term suggestion service also runs locally.
 
+The helper's menu can show why a rewrite did or did not include a
+supplement. It keeps only the latest shortcut or rewrite service attempt
+in memory, including the selected provider, time, outcome, and predefined
+reason codes. This record excludes source text, model responses, glossary
+entries, credentials, and raw error messages. The helper neither writes
+the record to disk nor sends it anywhere. Quitting clears it.
+
 ## Summary
 
 - Clipy does not ask users to provide names, email addresses, account

@@ -57,7 +57,9 @@ enum AppleRewrite {
     private static func rewrite(_ request: RewriteRequest) async throws -> SnippetGeneration {
         let model = SystemLanguageModel.default
         let candidate = SnippetGlossarySelection.ranked(request.terms, for: request.original).first
+        if candidate == nil { SupplementDiagnostic.report?(.appleNoCandidate) }
         let (prompt, term, outputBudget) = try await makePrompt(original: request.original, term: candidate, model: model)
+        if candidate != nil, term == nil { SupplementDiagnostic.report?(.appleCapacityExcluded) }
         let session = LanguageModelSession(model: model, instructions: instructions)
         let response = try await session.respond(
             to: prompt, generating: Draft.self,
@@ -65,11 +67,23 @@ enum AppleRewrite {
         )
         try Task.checkCancellation()
         return try await SnippetGeneration(offered: term.map { [$0] } ?? []) {
-            try CodexEvents.validated(
-                responseData(response.content, term: term, original: request.original, glossary: request.terms),
-                request: request
-            )
+            try validated(response.content, term: term, request: request)
         }
+    }
+
+    @available(macOS 26, *)
+    static func validated(_ draft: Draft, term: GlossaryTerm?, request: RewriteRequest) throws -> RewriteResult {
+        if term != nil { SupplementDiagnostic.report?(.appleEvaluatingOne) }
+        // Apple's optional addition is assembled locally. A null field here
+        // says nothing about the model's own assessment of the concept.
+        let result = try CodexEvents.validated(
+            responseData(draft, term: term, original: request.original, glossary: request.terms),
+            request: request, reportNoProposal: false
+        )
+        if result.rewrite != draft.edited.trimmingCharacters(in: .whitespacesAndNewlines) {
+            SupplementDiagnostic.report?(.appleAcceptedBody)
+        }
+        return result
     }
 
     @available(macOS 26, *)
@@ -135,25 +149,46 @@ enum AppleRewrite {
             let retained = SnippetSolutionGrounding.contentWords(edited)
             for line in lines {
                 let words = SnippetSolutionGrounding.contentWords(String(line))
-                if !words.isEmpty && retained.isDisjoint(with: words) { throw RewriteError.invalidResponse }
+                if !words.isEmpty && retained.isDisjoint(with: words) {
+                    SupplementDiagnostic.report?(.invalidBody)
+                    throw RewriteError.invalidResponse
+                }
             }
         }
         guard RewriteResult.numbers(in: edited) == RewriteResult.numbers(in: original),
               edited.matches(of: artifacts).map(\.output) == original.matches(of: artifacts).map(\.output),
               !glossary.contains(where: { editedNames.contains($0.name) && !originalNames.contains($0.name) }) else {
+            SupplementDiagnostic.report?(.invalidBody)
             throw RewriteError.invalidResponse
         }
 
         var fields: [String: Any] = ["specifiedBehavior": NSNull(), "rewrite": edited, "supplement": NSNull()]
         let restricted = /(?:調査|確認|検証|原因の特定)(?:だけ|のみ)(?!では|でなく|ならず)|(?:提案|解決策|対策)(?:は|を|の提示は)?(?:不要|禁止|しないで|出さないで)|提案を控えて|(?:変更|修正|実装|導入|採用)(?:しないで|しないこと|禁止)/
-        if draft.useful, let term, !originalNames.contains(term.name), !original.contains(restricted),
-           !original.contains(/しないで|使わず|不要|禁じ|に限定|だけに|のみで|調査して|調べて/) {
+        if let term {
+            guard draft.useful else {
+                SupplementDiagnostic.report?(.appleModelDeclined)
+                return try JSONSerialization.data(withJSONObject: fields)
+            }
+            guard !originalNames.contains(term.name) else {
+                SupplementDiagnostic.report?(.appleAlreadyPresent)
+                return try JSONSerialization.data(withJSONObject: fields)
+            }
+            guard !original.contains(restricted),
+                  !original.contains(/しないで|使わず|不要|禁じ|に限定|だけに|のみで|調査して|調べて/) else {
+                SupplementDiagnostic.report?(.restricted)
+                return try JSONSerialization.data(withJSONObject: fields)
+            }
             let punctuation = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "。."))
             let meaning = term.meaning.trimmingCharacters(in: punctuation)
             guard [term.name, meaning].allSatisfy({ value in
                 CodexEvents.isSafePhrase(value) && !value.contains(/[()（）【】「」『』<>\p{Cf}]/) &&
                     RewriteResult.numbers(in: value).isEmpty
-            }) else { return try JSONSerialization.data(withJSONObject: fields) }
+            }) else {
+                if let report = SupplementDiagnostic.report {
+                    report([term.name, meaning].allSatisfy { RewriteResult.numbers(in: $0).isEmpty } ? .invalidPhrase : .unsafeNumber)
+                }
+                return try JSONSerialization.data(withJSONObject: fields)
+            }
             let evidence = draft.evidence.trimmingCharacters(in: .whitespacesAndNewlines)
             if let action = requestedAction(in: original, evidence: evidence, meaning: meaning) {
                 let separator = edited.last.map { "。！？!?".contains($0) } == true ? "" : "。"
@@ -171,7 +206,11 @@ enum AppleRewrite {
                         "candidates": [["term": term.name, "condition": condition, "action": meaning,
                                         "alternativeCondition": NSNull()]]
                     ]
+                } else {
+                    SupplementDiagnostic.report?(quote.isEmpty ? .quoteMismatch : .appleApplicationMismatch)
                 }
+            } else {
+                SupplementDiagnostic.report?(.appleApplicationMismatch)
             }
         }
         return try JSONSerialization.data(withJSONObject: fields)

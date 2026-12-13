@@ -64,6 +64,7 @@ struct ContextTests {
         try runSymptomSupplementChecks()
         try runProviderChecks()
         try runAppleChecks()
+        await runTraceChecks()
         print("\(passed.withLock { $0 }) checks passed")
     }
 
@@ -162,6 +163,11 @@ struct ContextTests {
         check(try parse([thread, turn, wrongSupplementType, finish]).rewrite.isEmpty, "Reject the wrong supplement type", throwsError: true)
         let wrongNestedType = try modelMessage(["rewrite": rewrite, "supplement": ["quote": example.quote, "addition": 1, "reason": example.reason, "kind": "verification"]])
         check(try parse([thread, turn, wrongNestedType, finish]).rewrite.isEmpty, "Require all supplement fields to be strings", throwsError: true)
+        let malformed = diagnose { try parse([thread, turn, wrongNestedType, finish]) }
+        let missingField = diagnose { try parse([thread, turn, missingSupplement, finish]) }
+        check(malformed.outcome == .invalidResponse && malformed.reasons == [.invalidSupplementFormat] &&
+              missingField.outcome == .invalidResponse && missingField.reasons.isEmpty,
+              "Separate an invalid supplement object from a missing response field, keeping both invalid")
         let extraNestedKey = try modelMessage(["rewrite": rewrite, "supplement": exampleFields.merging(["command": "example"]) { existing, _ in existing }])
         check(try parse([thread, turn, extraNestedKey, finish]).rewrite.isEmpty, "Reject extra keys inside the supplement", throwsError: true)
         let unknownKind = try modelMessage(["rewrite": rewrite, "supplement": ["quote": example.quote, "addition": addedVerification, "reason": example.reason, "kind": "other"]])
@@ -552,6 +558,33 @@ struct ContextTests {
               structured([changing(["alternativeCondition": "次の入力が2回届く場合"])]).supplement == nil,
               "Reject an unsafe ordinal without a safe alternative")
         let twoStageSource = "ゲームを作っています。二段階ジャンプでジャンプ入力を連打しても、1回目しか反応しない問題があります。"
+        let secondSentence = String(twoStageSource.dropFirst("ゲームを作っています。".count))
+        let missing = diagnose { try onlyRewrite(twoStageSource) }
+        let partial = diagnose { try structured([structuredFields], base: twoStageSource, quote: "1回目しか反応しない問題があります。") }
+        let unsafe = diagnose {
+            try structured([changing(["alternativeCondition": NSNull()])], base: twoStageSource, quote: secondSentence)
+        }
+        check(missing.reasons == [.noProposal] && partial.reasons == [.quoteMismatch] && unsafe.reasons == [.unsafeNumber],
+              "Distinguish three causes for the same visible double-jump draft")
+        check([missing, partial, unsafe].allSatisfy { $0.outcome == .review(hasSupplement: false) && !$0.details.contains(secondSentence) },
+              "Keep the draft and source text out of the diagnostic window")
+        let unchanged = diagnose { try structured([structuredFields], base: twoStageSource, quote: "反応しない", source: twoStageSource) }
+        check(unchanged.outcome == .unchanged && unchanged.reasons == [.quoteMismatch],
+              "Preserve the cause when dropping a supplement also leaves the draft unchanged")
+        check(diagnose { try onlyRewrite(twoStageSource, source: twoStageSource) }.reasons == [.noProposal],
+              "Keep the provider's explicit null even when the draft is unchanged")
+        let fresh = diagnose { try structured([structuredFields], source: twoStageSource) }
+        check(fresh.outcome == .review(hasSupplement: true) && fresh.reasons == [.accepted] &&
+              !fresh.details.contains(structuredTerm.name) && !fresh.details.contains(structuredTerm.definition),
+              "Accept the fallback for an ordinal without saving the suggested term")
+        check(diagnose { try structured([structuredFields], source: onlySource) }.reasons == [.restricted],
+              "Report restrictions without echoing them")
+        check(diagnose { try structured([resume, deferBooking], terms: [unrelated, booking]) }.reasons == [.definitionMismatch, .accepted],
+              "Show a discarded candidate alongside the accepted alternative")
+        check(diagnose { try structured([changing(["term": "Unregistered"])]) }.reasons == [.unknownTerm],
+              "Report a term outside the approved glossary")
+        check(diagnose { try onlyRewrite(reversedOnly) }.outcome == .invalidResponse,
+              "Separate an invalid body from a valid draft with a missing supplement")
         let stagePhrases = ["後続の入力が二段目を実行できる状態になる前に届いている場合",
                             "後続のジャンプ入力が二段階目を実行できる状態になる前に届く場合"]
         func stageCandidate(_ condition: String) -> [String: Any] {
@@ -598,6 +631,8 @@ struct ContextTests {
         check(try structured([changing(["extra": "field"])]).rewrite.isEmpty, "Reject unknown candidate fields", throwsError: true)
         check(try structured([changing(["alternativeCondition": 2])]).rewrite.isEmpty,
               "Reject a candidate whose alternative has the wrong type", throwsError: true)
+        check(diagnose { try structured([changing(["alternativeCondition": 2])]) }.reasons == [.invalidSupplementFormat],
+              "Document a malformed nested candidate without preserving its fields")
         check(try structured([structuredFields], base: multipleSentences, quote: middle).supplement == nil &&
               structured([structuredFields], base: messageQuote + "\nを表示します。", quote: messageQuote).supplement == nil,
               "Keep quotation protection in the structured solution path")
@@ -1029,10 +1064,16 @@ struct ContextTests {
         let source = "表示を段階的に更新してください。"
         func parse(_ original: String, _ edited: String, useful: Bool = true, evidence: String = "") throws -> RewriteResult {
             let request = try RewriteRequest.prepare(original: original, terms: [term])
-            let response = try AppleRewrite.responseData(.init(edited: edited, useful: useful, evidence: evidence),
-                                                         term: term, original: original, glossary: request.terms)
-            return try CodexEvents.validated(response, request: request)
+            return try AppleRewrite.validated(.init(edited: edited, useful: useful, evidence: evidence), term: term, request: request)
         }
+        check(diagnose(.apple) { try parse(source, source, evidence: "段階的に更新して") }.reasons == [.appleEvaluatingOne, .appleAcceptedBody],
+              "A term quoted in the base is not a missing recommendation")
+        check(diagnose(.apple) { try parse(source, source, useful: false) }.reasons == [.appleEvaluatingOne, .appleModelDeclined],
+              "A negative Apple decision is not a locally rejected condition")
+        check(diagnose(.apple) { try parse("音がずれます。", "音声がずれます。") }.reasons == [.appleEvaluatingOne, .appleApplicationMismatch],
+              "Distinguish a local application check from Apple's assessment")
+        check(diagnose(.apple) { try parse("一覧の表示が遅れています。", "一覧の表示が遅れています。") }.reasons == [.appleEvaluatingOne, .accepted],
+              "An Apple supplement takes the normal validation path")
         let explicit = try parse(source, source, evidence: "段階的に更新して")
         check(explicit.rewrite.contains("Example（原文「表示を段階的に更新してください」）") && explicit.supplement == nil,
               "Only name an explicitly requested behavior with the user's own words")
@@ -1081,6 +1122,40 @@ struct ContextTests {
         for invalid in [source + "```json", source + "【用語】", source + "Example", source + "3回", source + "\n\"edited\":"] {
             check(try parse(source, invalid).rewrite.isEmpty, "Reject unsolicited metadata, terms and numbers", throwsError: true)
         }
+    }
+
+    private static func diagnose(_ backend: RewriteBackend = .codex, _ generate: () throws -> RewriteResult) -> RewriteDiagnosis {
+        let trace = RewriteTrace()
+        do {
+            let result = try SupplementDiagnostic.$report.withValue(trace.record, operation: generate)
+            return trace.finish(backend: backend, outcome: .review(hasSupplement: result.supplement != nil))
+        } catch {
+            return trace.finish(backend: backend, outcome: .generationFailure(error))
+        }
+    }
+
+    private static func runTraceChecks() async {
+        let previous = RewriteTrace()
+        previous.record(.quoteMismatch)
+        let snapshot = previous.finish(backend: .codex, outcome: .cancelled)
+        let current = RewriteTrace()
+        await SupplementDiagnostic.$report.withValue(current.record) {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { previous.record(.accepted) }
+                group.addTask { SupplementDiagnostic.report?(.appleNoCandidate) }
+                group.addTask { SupplementDiagnostic.report?(.appleNoCandidate) }
+            }
+        }
+        let latest = current.finish(backend: .apple, outcome: .unchanged)
+        check(snapshot.reasons == [.quoteMismatch] && latest.reasons == [.appleNoCandidate] && SupplementDiagnostic.report == nil,
+              "Isolate cancelled requests, inherit Apple task-group reports and suppress duplicate reasons")
+        let marker = UUID().uuidString
+        let failure = diagnose(.gemini) { throw NSError(domain: marker, code: 1, userInfo: [NSLocalizedDescriptionKey: marker]) }
+        check(failure.outcome == .failed && failure.reasons.isEmpty && !failure.details.contains(marker),
+              "Do not store raw errors or infer a missing proposal on provider failure")
+        check(diagnose { throw RewriteError.timedOut }.outcome == .timedOut &&
+              diagnose { throw RewriteTargetError.focusLeft }.outcome == .cancelled,
+              "Distinguish a timeout from a focus interruption")
     }
 
     private static func runProviderChecks() throws {
