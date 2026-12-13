@@ -1,0 +1,110 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "specifiedBehavior": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rewrite": {
+      "type": "string"
+    },
+    "supplement": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "quote": {
+              "type": "string"
+            },
+            "addition": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "verification"
+              ]
+            }
+          },
+          "required": [
+            "quote",
+            "addition",
+            "reason",
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "quote": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "solution"
+              ]
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "term": {
+                    "type": "string"
+                  },
+                  "condition": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "type": "string"
+                  },
+                  "alternativeCondition": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "term",
+                  "condition",
+                  "action",
+                  "alternativeCondition"
+                ]
+              },
+              "minItems": 1,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "quote",
+            "reason",
+            "kind",
+            "candidates"
+          ]
+        }
+      ]
+    }
+  },
+  "required": [
+    "specifiedBehavior",
+    "rewrite",
+    "supplement"
+  ]
+}

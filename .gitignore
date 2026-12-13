@@ -28,6 +28,7 @@ DerivedData/
 *.hmap
 
 ## App packaging
+/Tools/ClipyContext.app/
 *.ipa
 *.dSYM.zip
 *.dSYM

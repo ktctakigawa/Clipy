@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: June 4, 2026
+Last updated: December 13, 2026
 
 Clipy is a clipboard extension app for macOS. Clipboard data can contain
 sensitive information, so Clipy will never transmit clipboard contents or
@@ -9,6 +9,24 @@ snippet contents to external services without the user's consent.
 This policy clarifies whether Clipy collects personally identifying information,
 whether Clipy collects copied contents, and what network communication Clipy
 performs.
+
+## Optional Clipy Context helper
+
+The sections below describe the Clipy clipboard manager. This fork also
+includes a separate, optional macOS app called Clipy Context. Building or
+running Clipy does not start the helper.
+
+Clipy Context uses Accessibility permission to read the focused text field
+when you press Command-Shift-R and to replace the text if you confirm.
+The rewrite service uses selected text instead. Confirming submission sends
+that text and eligible glossary names and definitions to Codex through your
+signed-in account. Check both the source text and your glossary for sensitive
+data before sending. Canceling the preview cannot undo a submission.
+
+The interactive snippet test also asks before sending. The noninteractive
+`--rewrite` command sends each supplied input and glossary directly, without
+a confirmation dialog. The separate on-device term suggestion service does
+not use Codex.
 
 ## Summary
 
