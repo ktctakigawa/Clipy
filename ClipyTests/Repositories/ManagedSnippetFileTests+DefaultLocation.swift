@@ -18,11 +18,11 @@ extension ManagedSnippetFileTests {
         #expect(fileMode?.intValue == 0o600)
         let seeded = repo.fetchFolderDetails()
         #expect(seeded.count == 10)
-        #expect(seeded.flatMap(\.snippets).count == 96)
+        #expect(seeded.flatMap(\.snippets).count == 150)
         let file = try JSONDecoder().decode(ManagedSnippetFile.self, from: Data(contentsOf: fixture.defaultFile))
         #expect(file.folders.map(\.title) == seeded.map(\.folder.title))
         let entries = file.folders.flatMap(\.snippets)
-        #expect(entries.count == 96)
+        #expect(entries.count == 150)
         let guidance = try #require(entries.first { $0.title == "★ Regression testing" })
         #expect(guidance.content.hasPrefix("Regression testing："))
         #expect(guidance.content.contains("【適用】") && guidance.content.contains("【除外】"))
@@ -148,7 +148,7 @@ extension ManagedSnippetFileTests {
         restarted.prepareDefaultSnippetFile(in: fixture.directory)
         #expect(restarted.managedFileURL?.path == fixture.defaultFile.path)
         #expect(restarted.managedFileError == nil)
-        #expect(restarted.fetchFolderDetails().flatMap(\.snippets).count == 96)
+        #expect(restarted.fetchFolderDetails().flatMap(\.snippets).count == 150)
         #expect(FileManager.default.fileExists(atPath: fixture.defaultFile.path))
     }
 
