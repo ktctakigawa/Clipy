@@ -11,12 +11,14 @@ struct Main {
         }
 
         if CommandLine.arguments.dropFirst().first == "--rewrite" {
-            evaluateRewrites()
+            await evaluateRewrites(arguments: Array(CommandLine.arguments.dropFirst(2)))
             return
         }
 
         if CommandLine.arguments.dropFirst().first == "--test-snippets" {
-            SnippetRewriteTest.run()
+            let preference = UserDefaults.standard.object(forKey: RewriteBackend.preferenceKey)
+            let backend = commandLineBackend(Array(CommandLine.arguments.dropFirst(2)), preference: preference)
+            await SnippetRewriteTest.run(backend: backend)
             return
         }
 
@@ -27,9 +29,10 @@ struct Main {
         withExtendedLifetime(service) {}
     }
 
-    private static func evaluateRewrites() {
+    private static func evaluateRewrites(arguments: [String]) async {
         struct Failure: Encodable { let error: String }
         let encoder = JSONEncoder()
+        let backend = commandLineBackend(arguments)
         while let line = readLine() {
             do {
                 guard line.utf8.count <= 128 * 1024,
@@ -38,7 +41,7 @@ struct Main {
                 }
                 let request = try RewriteRequest.load(original)
                 let deadline = ProcessInfo.processInfo.systemUptime + 55
-                let result = try CodexRewrite.generate(request, deadline: deadline)
+                let result = try await backend.generate(request, deadline: deadline)
                 FileHandle.standardOutput.write(try encoder.encode(result) + Data([0x0A]))
             } catch {
                 let result = Failure(error: (error as? RewriteError ?? .processFailure).rawValue)
@@ -46,6 +49,14 @@ struct Main {
                     FileHandle.standardOutput.write(data + Data([0x0A]))
                 }
             }
+        }
+    }
+
+    private static func commandLineBackend(_ arguments: [String], preference: Any? = nil) -> RewriteBackend {
+        do { return try RewriteBackend.commandLine(arguments, preference: preference) }
+        catch {
+            FileHandle.standardOutput.write(Data("{\"error\":\"invalid_provider\"}\n".utf8))
+            exit(2)
         }
     }
 

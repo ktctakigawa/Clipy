@@ -18,9 +18,16 @@ running Clipy does not start the helper.
 
 Clipy Context uses Accessibility permission to read the focused text field
 when you press Command-Shift-R and to replace the text if you confirm.
-The rewrite service uses selected text instead. Confirming submission sends
-that text and eligible glossary names and definitions to Codex through your
-signed-in account. Eligible snippets are enabled entries in any enabled folder
+The rewrite service uses selected text instead. The menu lets you choose
+Codex (the default), Apple on-device processing, Claude, or Gemini.
+For Codex or Claude, confirming submission sends the text and eligible
+glossary names and definitions through your signed-in account for that
+provider. Gemini sends the same data to Google using a dedicated key from
+the helper's environment. Only the selected provider is used. Apple ranks
+the eligible entries locally and processes the text with at most one
+definition on your Mac.
+
+Eligible snippets are enabled entries in any enabled folder
 whose single-line text starts with their title followed by a full-width colon
 (`：`). An optional `★` on the title is ignored. This can include snippets
 unrelated to the rewrite request. If the glossary
@@ -31,9 +38,17 @@ information should stay on your Mac. Canceling after submission does not undo
 it.
 
 The interactive snippet test also asks before sending. The noninteractive
-`--rewrite` command sends each supplied input and glossary directly, without
-a confirmation dialog. The separate on-device term suggestion service does
-not use Codex.
+`--rewrite` command processes each supplied input immediately without a
+confirmation dialog. It defaults to Codex regardless of the menu selection.
+Use `--provider apple` to keep that command on device. The separate
+on-device term suggestion service also runs locally.
+
+The helper's menu can show why a rewrite did or did not include a
+supplement. It keeps only the latest shortcut or rewrite service attempt
+in memory, including the selected provider, time, outcome, and predefined
+reason codes. This record excludes source text, model responses, glossary
+entries, credentials, and raw error messages. The helper neither writes
+the record to disk nor sends it anywhere. Quitting clears it.
 
 ## Summary
 

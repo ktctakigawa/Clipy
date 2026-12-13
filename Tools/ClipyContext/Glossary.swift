@@ -13,10 +13,14 @@ struct GlossaryTerm: Equatable, Sendable {
         return definition[..<tag.range.lowerBound].trimmingCharacters(in: .whitespaces)
     }
 
+    var application: String? {
+        guard let tag = definition.range(of: "【適用】") else { return nil }
+        return String(definition[tag.upperBound...].prefix { $0 != "【" })
+    }
+
     var matchingText: String {
-        guard let tag = definition.range(of: "【適用】") else { return meaning }
-        let context = definition[tag.upperBound...].prefix { $0 != "【" }
-        return meaning + " " + context
+        guard let application else { return meaning }
+        return meaning + " " + application
     }
 }
 

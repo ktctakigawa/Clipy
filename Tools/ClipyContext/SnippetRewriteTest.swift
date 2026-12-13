@@ -3,9 +3,9 @@ import Foundation
 enum SnippetTestOutcome: Equatable {
     case inserted, supplementOnly, missing, notOffered, alreadyPresent
 
-    static func evaluate(expected: String, request: RewriteRequest, result: RewriteResult?) -> Self {
+    static func evaluate(expected: String, request: RewriteRequest, result: RewriteResult?, offered: [GlossaryTerm]? = nil) -> Self {
         if SnippetNameMatcher(request.original).contains(expected) { return .alreadyPresent }
-        if !request.terms.contains(where: { $0.name.utf8.elementsEqual(expected.utf8) }) { return .notOffered }
+        if !(offered ?? request.terms).contains(where: { $0.name.utf8.elementsEqual(expected.utf8) }) { return .notOffered }
         if SnippetNameMatcher(result?.rewrite ?? request.original).contains(expected) { return .inserted }
         if let supplement = result?.supplement, SnippetNameMatcher(supplement.replacement).contains(expected) {
             return .supplementOnly
@@ -18,19 +18,29 @@ enum SnippetTestOutcome: Equatable {
         case .inserted: "基本案に正式登録名が新しく入りました。"
         case .supplementOnly: "基本案には入らず、任意の補足だけに出現しました。"
         case .missing: "基本案にも補足にも正式登録名が出現しませんでした。"
-        case .notOffered: "この登録語は送信候補に含まれず、用語集による置き換えは判定できません。"
+        case .notOffered: "この登録語は今回の候補に含まれず、用語集による置き換えは判定できません。"
         case .alreadyPresent: "原文に正式登録名があるため、新しい置き換えとしては判定しません。"
         }
     }
 }
 
 enum SnippetRewriteTest {
+    @MainActor
     static func run(
+        backend: RewriteBackend = .codex,
         read: () -> String? = { readLine() },
         write: (String) -> Void = { FileHandle.standardOutput.write(Data(($0 + "\n").utf8)) },
         loadTerms: () throws -> [GlossaryTerm] = RewriteRequest.loadTerms,
-        generate: (RewriteRequest, TimeInterval) throws -> RewriteResult = CodexRewrite.generate
-    ) {
+        generate: (RewriteBackend, RewriteRequest, TimeInterval) async throws -> SnippetGeneration = { backend, request, deadline in
+            if backend.isOnDevice { return try await AppleRewrite.evaluate(request, deadline: deadline) }
+            return try await SnippetGeneration(offered: request.terms) {
+                try await backend.generate(request, deadline: deadline)
+            }
+        }
+    ) async {
+        let local = backend.isOnDevice
+        let actionTitle = local ? "処理する" : "送信する"
+        let canceled = local ? "処理せずに中止しました。" : "送信せずに中止しました。"
         write("""
             Clipy スニペットテスト
             原文を1行入力し、期待する登録名・一覧の番号・対照用の0を指定してください。
@@ -59,7 +69,7 @@ enum SnippetRewriteTest {
                 guard let answer else { return }
                 let choice = answer.trimmingCharacters(in: .whitespacesAndNewlines)
                 if choice.isEmpty {
-                    write("送信せずに中止しました。")
+                    write(canceled)
                     continue
                 }
                 let expected: GlossaryTerm?
@@ -70,7 +80,7 @@ enum SnippetRewriteTest {
                 } else if let index = Int(choice), index > 0 && index <= terms.count {
                     expected = terms[index - 1]
                 } else {
-                    write("その名前・番号の有効な登録語が見つかりません。送信せずに中止しました。")
+                    write("その名前・番号の有効な登録語が見つかりません。\(canceled)")
                     continue
                 }
 
@@ -83,10 +93,16 @@ enum SnippetRewriteTest {
                     write("対照　どの登録語も新規に入らないことを確認")
                 }
 
-                write("送信先　ログイン済みのCodex")
-                write("送信する原文　\n\(ClipyTextDisplay.visible(original))")
-                write("送信する範囲　Clipy用語の名前と定義（\(request.glossaryScope)）")
-                write("テスト1回でCodexを1回利用し、アカウントの利用枠を消費します。残量はこの画面では取得しません。")
+                write(local ? "処理先　Apple（このMacの端末内）" : "送信先　\(backend.submissionName)")
+                write("\(actionTitle)原文　\n\(ClipyTextDisplay.visible(original))")
+                write("\(actionTitle)範囲　Clipy用語の名前と定義（\(request.glossaryScope)）")
+                if local {
+                    write("外部には送信せず、このMacで処理します。用語集から関連候補を絞り、端末内モデルには原文と最大1件の定義を渡します。")
+                } else if backend == .gemini {
+                    write("専用キーで送信します。利用枠を消費し、料金が発生する場合があります。残量はこの画面では取得しません。")
+                } else {
+                    write("テスト1回で\(backend.displayName)を1回利用します。アカウントの利用枠や料金が適用される場合があります。残量はこの画面では取得しません。")
+                }
                 guard issuedNumbers.count < 900_000 else {
                     write("確認番号を発行できません。テストを起動し直してください。")
                     return
@@ -94,27 +110,30 @@ enum SnippetRewriteTest {
                 var number: Int
                 repeat { number = Int.random(in: 100_000...999_999) }
                 while !issuedNumbers.insert(number).inserted
-                write("送信するには確認番号 \(number) を入力してください。? で実際に送る用語の名前と定義を確認できます。")
+                write("\(actionTitle)には確認番号 \(number) を入力してください。? で用語の名前と定義を確認できます。")
                 var confirmation = read()
                 while confirmation?.trimmingCharacters(in: .whitespacesAndNewlines) == "?" {
-                    write("送信するClipy用語の名前と定義（\(request.glossaryScope)）")
-                    if request.terms.isEmpty { write("送信する登録語はありません。") }
+                    write("\(actionTitle)Clipy用語の名前と定義（\(request.glossaryScope)）")
+                    if request.terms.isEmpty { write("対象となる登録語はありません。") }
                     for term in request.terms {
                         write("・\(ClipyTextDisplay.visible(term.name))　\(ClipyTextDisplay.visible(term.definition))")
                     }
-                    write("送信するには確認番号 \(number) を入力してください。")
+                    write("\(actionTitle)には確認番号 \(number) を入力してください。")
                     confirmation = read()
                 }
                 guard let consent = confirmation else { return }
                 guard consent.trimmingCharacters(in: .whitespacesAndNewlines) == String(number) else {
-                    write("送信せずに中止しました。")
+                    write(canceled)
                     continue
                 }
 
                 let deadline = ProcessInfo.processInfo.systemUptime + 55
-                let result: RewriteResult?
-                do { result = try generate(request, deadline) }
-                catch RewriteError.emptyOrUnchanged { result = nil }
+                let generation = try await generate(backend, request, deadline)
+                let result = generation.result
+                if local {
+                    let name = generation.offered.first.map { ClipyTextDisplay.visible($0.name) } ?? "なし"
+                    write("端末内モデルに渡した定義　\(name)")
+                }
                 write("原文\n\(ClipyTextDisplay.visible(original))")
                 write("基本案\n\(ClipyTextDisplay.visible(result?.rewrite ?? original))")
                 if result == nil { write("書き換え結果は原文のままです。") }
@@ -125,7 +144,7 @@ enum SnippetRewriteTest {
                     write("任意の補足\n\(ClipyTextDisplay.visible(supplement.replacement))\n理由　\(ClipyTextDisplay.visible(supplement.reason))")
                 }
                 if let expected {
-                    let outcome = SnippetTestOutcome.evaluate(expected: expected.name, request: request, result: result)
+                    let outcome = SnippetTestOutcome.evaluate(expected: expected.name, request: request, result: result, offered: generation.offered)
                     write("判定　\(outcome.description)")
                 }
                 reportNewNames(excluding: expected?.name, terms: terms, request: request, result: result, write: write)
