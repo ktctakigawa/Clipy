@@ -5,6 +5,22 @@ struct GlossaryTerm: Equatable, Sendable {
     let definition: String
 }
 
+enum ClipyTextDisplay {
+    static func visible(_ text: String) -> String {
+        var safe = ""
+        for scalar in text.unicodeScalars {
+            if scalar == "\n" { safe.append("\n"); continue }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator:
+                safe.append("\\u{\(String(scalar.value, radix: 16, uppercase: true))}")
+            default:
+                safe.unicodeScalars.append(scalar)
+            }
+        }
+        return safe
+    }
+}
+
 enum ClipyContextError: LocalizedError {
     case missingConfiguration, invalidGlossary, invalidExamples, emptyGlossary, modelUnavailable, invalidSelection, timeout
 

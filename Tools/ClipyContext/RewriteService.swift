@@ -100,7 +100,7 @@ extension ClipyContextService {
         focus: RewriteDialogFocus?
     ) throws -> Bool {
         let panel = RewritePanel(
-            stage: .confirmation(original: request.original, targetName: targetName, glossaryScope: request.glossaryScope),
+            stage: .confirmation(request: request, targetName: targetName),
             deadline: deadline
         )
         let response = presentPanel(panel, deadline: deadline, focus: focus)

@@ -64,6 +64,10 @@ struct RewriteRequest: Sendable {
             : "有効全\(totalTermCount)件中の関連候補\(terms.count)件"
     }
 
+    var confirmationTerms: [GlossaryTerm] {
+        terms.map { GlossaryTerm(name: ClipyTextDisplay.visible($0.name), definition: ClipyTextDisplay.visible($0.definition)) }
+    }
+
     static func loadTerms() throws -> [GlossaryTerm] {
         do { return try Glossary.load(allowEmpty: true) }
         catch { throw RewriteError.invalidGlossary }

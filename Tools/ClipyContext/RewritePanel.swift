@@ -72,7 +72,7 @@ private final class RewriteSurface: NSView {
 @MainActor
 final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
     enum Stage {
-        case confirmation(original: String, targetName: String?, glossaryScope: String)
+        case confirmation(request: RewriteRequest, targetName: String?)
         case generation
         case review(original: String, result: RewriteResult)
     }
@@ -88,6 +88,8 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
     private var lastSeconds = -1
     private var original: String?
     private var originEditor: NSTextView?
+    private var confirmationPreview: (editor: NSTextView, original: NSAttributedString, request: RewriteRequest)?
+    private var showingConfirmationTerms = false
     private var draft: NSTextView?
     private var draftCount: NSTextField?
     private var warning: NSTextField?
@@ -138,12 +140,12 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         let body: NSView
 
         switch stage {
-        case let .confirmation(original, targetName, glossaryScope):
+        case let .confirmation(request, targetName):
             title = "Codexに送信する内容を確認"
             subtitle = targetName == nil ? "選択した文章を書き換えます" : "現在の入力欄の全文を書き換えます"
             symbol = "text.page"
             primary = primaryButton("送信して書き換える")
-            body = confirmation(original: original, targetName: targetName, glossaryScope: glossaryScope)
+            body = confirmation(request: request, targetName: targetName)
         case .generation:
             title = "Codexで書き換えています"
             subtitle = "原文と用語の定義を照合しています"
@@ -255,22 +257,68 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         return header
     }
 
-    private func confirmation(original: String, targetName: String?, glossaryScope: String) -> NSView {
+    private func confirmation(request: RewriteRequest, targetName: String?) -> NSView {
         let target = label(
             targetName.map { "対象アプリ　\($0)" } ?? "対象　サービスを開いたアプリの選択範囲",
             font: .systemFont(ofSize: 14, weight: .semibold)
         )
         target.lineBreakMode = .byTruncatingTail
         let scope = targetName == nil ? "選択した文章" : "対象の入力欄の全文"
-        let copy = wrapping(
-            "\(scope)と、有効なClipy用語の名前と定義（\(glossaryScope)）をログイン済みのCodexに送信します。",
-            width: bodyWidth
-        )
-        let height = editorHeight(for: [original], width: bodyWidth, minimum: 120, maximum: 245)
-        let (field, source) = editor(original, width: bodyWidth, height: height, editable: false)
+        let hasTerms = !request.terms.isEmpty
+        let details = hasTerms
+            ? "\(scope)と、Clipyの用語名・定義（\(request.glossaryScope)）をログイン済みのCodexに送信します。"
+            : "\(scope)をログイン済みのCodexに送信します。用語は送信されません。"
+        let copy = wrapping(details, width: bodyWidth)
+        let height = editorHeight(for: [request.original], width: bodyWidth, minimum: 120, maximum: 245)
+        let (field, source) = editor(request.original, width: bodyWidth, height: height, editable: false)
         originEditor = source
+        var content: [NSView] = [target, copy]
+        if hasTerms {
+            confirmationPreview = (source, NSAttributedString(attributedString: source.attributedString()), request)
+            let toggle = NSButton(title: "送信する用語を確認する", target: self, action: #selector(toggleConfirmationTerms(_:)))
+            toggle.keyEquivalent = ""
+            toggle.bezelStyle = .rounded
+            let note = wrapping("すべての有効フォルダから「用語名：説明」の形式の定型文を抽出します。依頼と無関係な定型文も含まれる場合があります。",
+                                width: bodyWidth, font: .systemFont(ofSize: 13), color: .secondaryLabelColor)
+            content += [horizontal([toggle, NSView()], spacing: 0), note]
+        }
         let note = wrapping("書き換え案を確定するまで、元の入力欄は変わりません。", width: bodyWidth, color: .secondaryLabelColor)
-        return vertical([target, copy, field, note], spacing: 13)
+        return vertical(content + [field, note], spacing: 10)
+    }
+
+    @objc private func toggleConfirmationTerms(_ button: NSButton) {
+        guard let preview = confirmationPreview else { return }
+        showingConfirmationTerms.toggle()
+        let text = showingConfirmationTerms ? confirmationTermText(for: preview.request) : preview.original
+        preview.editor.textStorage?.setAttributedString(text)
+        preview.editor.setAccessibilityLabel(showingConfirmationTerms ? "送信する用語と定義" : "原文")
+        button.title = showingConfirmationTerms ? "原文に戻る" : "送信する用語を確認する"
+        preview.editor.setSelectedRange(NSRange(location: 0, length: 0))
+        preview.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        if let scroll = preview.editor.enclosingScrollView {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
+    private func confirmationTermText(for request: RewriteRequest) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        let nameStyle = NSMutableParagraphStyle()
+        nameStyle.paragraphSpacing = 3
+        let definitionStyle = NSMutableParagraphStyle()
+        definitionStyle.lineSpacing = 4
+        definitionStyle.paragraphSpacing = 13
+        for (index, term) in request.confirmationTerms.enumerated() {
+            text.append(NSAttributedString(string: "\(index + 1). \(term.name)\n", attributes: [
+                .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: nameStyle
+            ]))
+            text.append(NSAttributedString(string: term.definition + "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: definitionStyle
+            ]))
+        }
+        return text
     }
 
     private func generating() -> NSView {

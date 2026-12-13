@@ -51,7 +51,7 @@ enum SnippetRewriteTest {
                 while answer?.trimmingCharacters(in: .whitespacesAndNewlines) == "?" {
                     if terms.isEmpty { write("有効な登録語はありません。") }
                     for (index, term) in terms.enumerated() {
-                        write("\(index + 1)　\(visible(term.name))")
+                        write("\(index + 1)　\(ClipyTextDisplay.visible(term.name))")
                     }
                     write("期待する正式登録名か番号を入力してください。0 で対照、空行で中止。")
                     answer = read()
@@ -75,7 +75,7 @@ enum SnippetRewriteTest {
                 }
 
                 if let expected {
-                    write("期待する登録名（手元の判定にのみ使用）　\(visible(expected.name))")
+                    write("期待する登録名（手元の判定にのみ使用）　\(ClipyTextDisplay.visible(expected.name))")
                     if SnippetNameMatcher(original).contains(expected.name) {
                         write("原文に期待語があるため、新しい置き換えとしては判定しません。")
                     }
@@ -84,7 +84,7 @@ enum SnippetRewriteTest {
                 }
 
                 write("送信先　ログイン済みのCodex")
-                write("送信する原文　\n\(visible(original))")
+                write("送信する原文　\n\(ClipyTextDisplay.visible(original))")
                 write("送信する範囲　Clipy用語の名前と定義（\(request.glossaryScope)）")
                 write("テスト1回でCodexを1回利用し、アカウントの利用枠を消費します。残量はこの画面では取得しません。")
                 guard issuedNumbers.count < 900_000 else {
@@ -100,7 +100,7 @@ enum SnippetRewriteTest {
                     write("送信するClipy用語の名前と定義（\(request.glossaryScope)）")
                     if request.terms.isEmpty { write("送信する登録語はありません。") }
                     for term in request.terms {
-                        write("・\(visible(term.name))　\(visible(term.definition))")
+                        write("・\(ClipyTextDisplay.visible(term.name))　\(ClipyTextDisplay.visible(term.definition))")
                     }
                     write("送信するには確認番号 \(number) を入力してください。")
                     confirmation = read()
@@ -115,14 +115,14 @@ enum SnippetRewriteTest {
                 let result: RewriteResult?
                 do { result = try generate(request, deadline) }
                 catch RewriteError.emptyOrUnchanged { result = nil }
-                write("原文\n\(visible(original))")
-                write("基本案\n\(visible(result?.rewrite ?? original))")
+                write("原文\n\(ClipyTextDisplay.visible(original))")
+                write("基本案\n\(ClipyTextDisplay.visible(result?.rewrite ?? original))")
                 if result == nil { write("書き換え結果は原文のままです。") }
                 if result?.warnings.contains("numeric_tokens_changed") == true {
                     write("注意　数値や時刻に違いがあります。原文と基本案を照らし合わせてください。")
                 }
                 if let supplement = result?.supplement {
-                    write("任意の補足\n\(visible(supplement.replacement))\n理由　\(visible(supplement.reason))")
+                    write("任意の補足\n\(ClipyTextDisplay.visible(supplement.replacement))\n理由　\(ClipyTextDisplay.visible(supplement.reason))")
                 }
                 if let expected {
                     let outcome = SnippetTestOutcome.evaluate(expected: expected.name, request: request, result: result)
@@ -148,9 +148,9 @@ enum SnippetRewriteTest {
         var supplementalNames: [String] = []
         for term in terms where term.name != expected && !original.contains(term.name) {
             if base.contains(term.name) {
-                baseNames.append(visible(term.name))
+                baseNames.append(ClipyTextDisplay.visible(term.name))
             } else if supplemental?.contains(term.name) == true {
-                supplementalNames.append(visible(term.name))
+                supplementalNames.append(ClipyTextDisplay.visible(term.name))
             }
         }
         if baseNames.isEmpty && supplementalNames.isEmpty {
@@ -160,19 +160,5 @@ enum SnippetRewriteTest {
             if !baseNames.isEmpty { write("基本案の\(label)　\(baseNames.joined(separator: "、"))") }
             if !supplementalNames.isEmpty { write("任意の補足だけに入った\(label)　\(supplementalNames.joined(separator: "、"))") }
         }
-    }
-
-    static func visible(_ text: String) -> String {
-        var safe = ""
-        for scalar in text.unicodeScalars {
-            if scalar == "\n" { safe.append("\n"); continue }
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator:
-                safe.append("\\u{\(String(scalar.value, radix: 16, uppercase: true))}")
-            default:
-                safe.unicodeScalars.append(scalar)
-            }
-        }
-        return safe
     }
 }

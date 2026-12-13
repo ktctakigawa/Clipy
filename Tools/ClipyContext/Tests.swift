@@ -54,7 +54,7 @@ struct ContextTests {
         try runSnippetGrowthChecks()
         try runSnippetTrialChecks()
         try runSymptomSupplementChecks()
-        print("236 checks passed")
+        print("242 checks passed")
     }
 
     private static func runRewriteChecks() throws {
@@ -621,12 +621,48 @@ struct ContextTests {
         let smallRequest = try RewriteRequest.prepare(original: original, terms: small)
         check(smallRequest.terms == small && smallRequest.totalTermCount == 2, "Keep all terms when the complete glossary fits")
 
+        func sentTerms(_ request: RewriteRequest) throws -> [GlossaryTerm] {
+            let payload = try JSONSerialization.jsonObject(with: request.encoded()) as? [String: Any]
+            return (payload?["glossary"] as? [[String: String]] ?? []).compactMap { entry in
+                guard let name = entry["name"], let definition = entry["definition"] else { return nil }
+                return GlossaryTerm(name: name, definition: definition)
+            }
+        }
+
+        let privacyFixture = """
+            {"version":1,"folders":[
+                {"snippets":[{"title":"Landing Control","content":"Landing Control：着地まで先行入力を保持する。"}]},
+                {"snippets":[{"title":"架空の配送先","content":"架空の配送先：テスト県サンプル市一丁目二番"},
+                             {"title":"旧配送先","content":"旧配送先：テスト県サンプル市三丁目","enabled":false},
+                             {"title":"挨拶","content":"よろしくお願いします。"}]},
+                {"enabled":false,"snippets":[{"title":"非対象","content":"非対象：送信されない説明"}]}
+            ]}
+            """
+        let privacyTerms = try Glossary.decode(Data(privacyFixture.utf8))
+        let address = GlossaryTerm(name: "架空の配送先", definition: "テスト県サンプル市一丁目二番")
+        let privacyRequest = try RewriteRequest.prepare(original: original, terms: privacyTerms)
+        check(try privacyRequest.confirmationTerms == [fresh, address] &&
+              privacyRequest.confirmationTerms == sentTerms(privacyRequest),
+              "Preview the exact names and definitions across all enabled folders, including an unrelated address")
+        let emptyRequest = try RewriteRequest.prepare(original: original, terms: [])
+        check(try emptyRequest.confirmationTerms.isEmpty && sentTerms(emptyRequest).isEmpty,
+              "No preview entries or outbound terms if none are eligible")
+        let hiddenControls = GlossaryTerm(name: "Name\u{202E}", definition: "Control\u{1B}end")
+        let controlRequest = try RewriteRequest.prepare(original: original, terms: [hiddenControls])
+        check(try sentTerms(controlRequest) == [hiddenControls] &&
+              controlRequest.confirmationTerms == [.init(name: "Name\\u{202E}", definition: "Control\\u{1B}end")],
+              "Make control characters visible in the preview while preserving the actual request")
+        check(try smallRequest.confirmationTerms == small && sentTerms(smallRequest) == small,
+              "Keep configured order when the complete glossary is sent")
+
         let repeated = (0..<510).map { index in
             GlossaryTerm(name: "Nocturnal Breed \(index)", definition: "野鳥の生息域")
         }
         let big = try RewriteRequest.prepare(original: original, terms: repeated + [fresh, unrelated])
         check(big.totalTermCount == 512 && big.terms.contains(fresh), "Keep an applicable late addition above 500 terms")
         check(big.terms.count <= 500 && !big.terms.contains(unrelated), "Exclude irrelevant terms when selecting a subset")
+        check(try big.confirmationTerms == sentTerms(big) && !big.confirmationTerms.contains(unrelated),
+              "Only preview the selected terms in their actual send order")
         let oversized = GlossaryTerm(name: "Oversize", definition: String(repeating: "字", count: 1400))
         check(try RewriteRequest.prepare(original: original, terms: repeated + [fresh, oversized]).terms.isEmpty,
               "Keep invalid single entries fatal even for a large glossary", throwsError: true)
@@ -641,6 +677,9 @@ struct ContextTests {
         let encoded = try byteLimited.encoded()
         check(byteLimited.totalTermCount == 151 && byteLimited.terms.count < 151 && byteLimited.terms.contains(fresh), "Select a late relevant term when only the escaped byte budget overflows")
         check(encoded.count <= 128 * 1024, "Keep the actual JSON within its byte budget")
+        check(try byteLimited.confirmationTerms == sentTerms(byteLimited) &&
+              byteLimited.confirmationTerms.contains(where: { $0.definition.hasSuffix(escaped) }),
+              "Preview full long definitions after applying the actual byte limit")
         let payload = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
         let restored = payload?["glossary"] as? [[String: String]]
         check(restored?.map { $0["definition"] } == byteLimited.terms.map { Optional($0.definition) }, "Send complete definitions without clipping")
@@ -667,7 +706,7 @@ struct ContextTests {
         check(SnippetTestOutcome.evaluate(expected: "Retry", request: request, result: optional) == .supplementOnly, "Distinguish a term appearing only in the supplement")
         let noMatch = try RewriteResult(original: original, rewrite: "Retryableを再確認してください。")
         check(SnippetTestOutcome.evaluate(expected: "Retry", request: request, result: noMatch) == .missing, "Keep a non-standalone occurrence uncredited")
-        check(SnippetRewriteTest.visible("before\u{1B}[2J\u{202E}after") == "before\\u{1B}[2J\\u{202E}after", "Escape controls in terminal display only")
+        check(ClipyTextDisplay.visible("before\u{1B}[2J\u{202E}after") == "before\\u{1B}[2J\\u{202E}after", "Escape controls in terminal display only")
 
         let other = GlossaryTerm(name: "Timeout", definition: "待機を打ち切る時間制限です。")
         let both = [term, other]

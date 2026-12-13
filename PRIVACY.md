@@ -20,8 +20,15 @@ Clipy Context uses Accessibility permission to read the focused text field
 when you press Command-Shift-R and to replace the text if you confirm.
 The rewrite service uses selected text instead. Confirming submission sends
 that text and eligible glossary names and definitions to Codex through your
-signed-in account. Check both the source text and your glossary for sensitive
-data before sending. Canceling the preview cannot undo a submission.
+signed-in account. Eligible snippets are enabled entries in any enabled folder
+whose single-line text starts with their title followed by a full-width colon
+(`：`). An optional `★` on the title is ignored. This can include snippets
+unrelated to the rewrite request. If the glossary
+exceeds the limit, only selected relevant entries are sent. Before submitting,
+review the source text and use the glossary preview to see the exact names and
+definitions included in that request. Cancel before sending if any of that
+information should stay on your Mac. Canceling after submission does not undo
+it.
 
 The interactive snippet test also asks before sending. The noninteractive
 `--rewrite` command sends each supplied input and glossary directly, without
