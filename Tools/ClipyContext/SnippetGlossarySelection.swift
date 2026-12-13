@@ -23,6 +23,10 @@ struct SnippetNameMatcher {
     }
 
     func contains(_ name: String) -> Bool {
+        contains(name, where: { _ in true })
+    }
+
+    private func contains(_ name: String, where matches: (Range<String.Index>) -> Bool) -> Bool {
         guard !name.isEmpty else { return false }
         let latinName = name.unicodeScalars.contains(where: Self.latinLetter)
         var start = 0
@@ -33,8 +37,8 @@ struct SnippetNameMatcher {
             if let range = Range(match, in: text), text[range].utf8.elementsEqual(name.utf8) {
                 let end = NSMaxRange(match)
                 if latinName {
-                    if !continuesLatinWord(at: match.location - 1) && !continuesLatinWord(at: end) { return true }
-                } else if wordBoundaries.contains(match.location) && wordBoundaries.contains(end) {
+                    if !continuesLatinWord(at: match.location - 1) && !continuesLatinWord(at: end) && matches(range) { return true }
+                } else if wordBoundaries.contains(match.location) && wordBoundaries.contains(end) && matches(range) {
                     return true
                 }
             }
@@ -46,8 +50,11 @@ struct SnippetNameMatcher {
     func containsAnnotatedName(_ name: String) -> Bool {
         if text.range(of: "（\(name)）", options: .literal) != nil ||
             text.range(of: "(\(name))", options: .literal) != nil { return true }
-        return name.unicodeScalars.contains(where: Self.latinLetter) &&
-            name.split(whereSeparator: \.isWhitespace).count > 1 && contains(name)
+        let explanatoryAnnotation = contains(name) { range in
+            text[range.upperBound...].prefixMatch(of: /(?:[ \t]*（[^（）\r\n]+）|[ \t]*\([^()\r\n]+\))/) != nil
+        }
+        return explanatoryAnnotation || (name.unicodeScalars.contains(where: Self.latinLetter) &&
+            name.split(whereSeparator: \.isWhitespace).count > 1 && contains(name))
     }
 
     private func continuesLatinWord(at index: Int) -> Bool {
@@ -71,7 +78,9 @@ enum SnippetSolutionGrounding {
 
     static func hasRelevantDefinition(for action: String, term: GlossaryTerm) -> Bool {
         let proposalWords = contentWords(action)
-        let definitionWords = contentWords(term.definition)
+        let meaning = term.meaning
+        guard !meaning.isEmpty else { return false }
+        let definitionWords = contentWords(meaning)
         return proposalWords.count < 3 || definitionWords.count < 3 ||
             proposalWords.intersection(definitionWords).count >= 2
     }
@@ -102,7 +111,7 @@ enum SnippetGlossarySelection {
         var frequencies: [UInt64: Int] = [:]
         for term in terms {
             let name = bigrams(in: normalized(term.name), limitedTo: queryPairs)
-            let definition = bigrams(in: normalized(term.definition), limitedTo: queryPairs)
+            let definition = bigrams(in: normalized(term.matchingText), limitedTo: queryPairs)
             for pair in Set(name.keys).union(definition.keys) { frequencies[pair, default: 0] += 1 }
         }
 
@@ -120,7 +129,7 @@ enum SnippetGlossarySelection {
             let name = normalized(term.name)
             let explicit = names.contains(name)
             let score = 3 * weight(bigrams(in: name, limitedTo: queryPairs))
-                + weight(bigrams(in: normalized(term.definition), limitedTo: queryPairs))
+                + weight(bigrams(in: normalized(term.matchingText), limitedTo: queryPairs))
             return explicit || score > 0 ? (term, explicit, score) : nil
         }
         return scored.sorted {

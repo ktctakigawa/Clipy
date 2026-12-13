@@ -6,11 +6,11 @@
       "snippets": [
         {
           "title": "Coyote time",
-          "content": "Coyote time：操作のタイミングが少し遅れても受け付ける猶予を設ける。"
+          "content": "Coyote time：操作のタイミングが少し遅れても受け付ける猶予を設ける。【適用】足場を離れた直後など、わずかに遅い操作を救いたい。【除外】受付終了後の操作を認めない仕様。【区別】受付開始前の入力を保持するのは Input buffering。"
         },
         {
           "title": "★ Input buffering",
-          "content": "Input buffering：少し早すぎた操作を記憶し、実行可能になった時点で処理する。"
+          "content": "Input buffering：少し早すぎた操作を記憶し、実行可能になった時点で処理する。【適用】受付開始の少し前に届いた入力が失われる。【除外】受付前の操作は無効にする仕様。【区別】受付終了直後の入力を救うのは Coyote time。"
         },
         {
           "title": "Hitstop",
@@ -39,7 +39,7 @@
       "snippets": [
         {
           "title": "Progressive disclosure",
-          "content": "Progressive disclosure：必要な情報から順番に見せ、詳細は必要になったときに表示する。"
+          "content": "Progressive disclosure：必要な情報から順番に見せ、詳細は必要になったときに表示する。【適用】設定項目が多く、基本操作が分かりにくい。【除外】常に一覧して比較する必要がある情報。"
         },
         {
           "title": "Information scent",
@@ -72,6 +72,10 @@
         {
           "title": "Rice the design",
           "content": "Rice the design：ターミナルなどの見た目を自分好みに作り込む。"
+        },
+        {
+          "title": "Focus management",
+          "content": "Focus management：画面を切り替えたりダイアログを閉じたりしたときに、キーボードの操作位置を適切な要素へ移す。【適用】閉じた画面から元のボタンに戻れない。【除外】見た目の強調だけを変えたい場合。"
         }
       ]
     },
@@ -104,11 +108,15 @@
         },
         {
           "title": "Debounce",
-          "content": "Debounce：入力が一定時間止まってから処理を実行する。"
+          "content": "Debounce：入力が一定時間止まってから処理を実行する。【適用】連続入力中の不要な検索をまとめたい。【除外】操作中も継続的に更新が必要。【区別】操作中も間隔を空けて処理するのは Throttle。"
         },
         {
           "title": "Throttle",
-          "content": "Throttle：連続する操作の処理頻度に上限を設ける。"
+          "content": "Throttle：連続する操作の処理頻度に上限を設ける。【適用】スクロール中も更新を続けながら負荷を抑えたい。【除外】すべての操作を漏れなく即時処理する場合。【区別】操作が止まるまで待つのは Debounce。"
+        },
+        {
+          "title": "List virtualization",
+          "content": "List virtualization：長い一覧のうち、表示範囲とその周辺の項目だけを描画する。【適用】大量の行を描画するとスクロールが重くなる。【除外】全件を同時に描画する必要がある印刷など。【区別】必要な時点まで読み込みを遅らせるのは Lazy loading。"
         }
       ]
     },
@@ -126,6 +134,14 @@
         {
           "title": "Linearizability",
           "content": "Linearizability：並行する操作が、実時間の順序を守りながら一つずつ瞬時に実行されたように見える性質。"
+        },
+        {
+          "title": "Optimistic locking",
+          "content": "Optimistic locking：保存時に読み込み時点の版と照合し、他の人の変更を上書きしそうな場合は競合を検出する。【適用】同時編集で先に保存した内容が消える。【除外】編集中は他の人の書き込みを禁止したい場合。"
+        },
+        {
+          "title": "Data reconciliation",
+          "content": "Data reconciliation：複数の記録を共通の識別子で突き合わせ、欠落や金額・件数の差を確認する。【適用】取り込み元と保存先で件数が合わない。【除外】一致する記録を特定できない集計同士。"
         }
       ]
     },
@@ -182,7 +198,7 @@
         },
         {
           "title": "Boundary value analysis",
-          "content": "Boundary value analysis：最大値・最小値・その前後など、条件の境界を重点的に検証する。"
+          "content": "Boundary value analysis：最大値・最小値・その前後など、条件の境界を重点的に検証する。【適用】制限値ちょうどの不具合を見落とす。【除外】順序やタイミングだけが問題で、値の境界がない。"
         },
         {
           "title": "Flaky test",
@@ -191,6 +207,18 @@
         {
           "title": "Shrinking",
           "content": "Shrinking：テストが失敗した入力を、失敗が再現するより小さな入力まで縮小する。"
+        },
+        {
+          "title": "★ Regression testing",
+          "content": "Regression testing：変更の影響で既存機能が壊れていないかを確認するテスト。【適用】修正後に関連機能への影響を確認したい。【除外】修正箇所の再現手順だけを確認する指定。【区別】元の不具合が解消したかを確かめるのは Confirmation testing。"
+        },
+        {
+          "title": "Confirmation testing",
+          "content": "Confirmation testing：修正前に不具合が起きた手順を再実行し、問題が解消したかを確認するテスト。【適用】修正した不具合の再現手順がある。【除外】不具合の修正を伴わない新機能の確認。【区別】既存機能への影響を確かめるのは Regression testing。"
+        },
+        {
+          "title": "End-to-end testing",
+          "content": "End-to-end testing：利用者の一連の操作を開始から最終結果まで通して確認するテスト。【適用】個別機能は動くが、連携したときの成否が分からない。【除外】個別の関数や画面だけに限定した確認。"
         }
       ]
     },
@@ -252,7 +280,7 @@
         },
         {
           "title": "★ Idempotency",
-          "content": "Idempotency：同じ操作を複数回実行しても、最終的な結果が変わらないようにする。"
+          "content": "Idempotency：同じ操作を複数回実行しても、最終的な結果が変わらないようにする。【適用】同じ要求の再送で重複登録される。【除外】別々の操作として扱うべき同内容の申請。【区別】Retry は失敗時に再試行すること。"
         },
         {
           "title": "★ Circuit breaker",
@@ -264,7 +292,7 @@
         },
         {
           "title": "Retry",
-          "content": "Retry：一時的なエラーが発生した処理を再試行する。"
+          "content": "Retry：一時的なエラーが発生した処理を再試行する。【適用】一時的な通信障害から自動で回復させたい。【除外】入力不備など、同じ内容で再実行しても成功しない場合。【区別】再実行で結果が重複しない性質は Idempotency。"
         },
         {
           "title": "Exponential backoff",
@@ -272,7 +300,7 @@
         },
         {
           "title": "Jitter",
-          "content": "Jitter：待ち時間にランダム性を加え、複数の処理が同時に再試行することを防ぐ。"
+          "content": "Jitter：待ち時間にランダム性を加え、複数の処理が同時に再試行することを防ぐ。【適用】障害復旧時に多数の端末から再接続が集中する。【除外】全端末で実行時刻を揃える必要がある。【区別】再試行間隔そのものを段階的に延ばすのは Exponential backoff。"
         },
         {
           "title": "Queue-based load leveling",
@@ -289,6 +317,10 @@
         {
           "title": "Rate limiting",
           "content": "Rate limiting：一定時間内に受け付けるリクエスト数を制限する。"
+        },
+        {
+          "title": "Backpressure",
+          "content": "Backpressure：受け手が処理できる量に応じて、送り手に待機や送信量の調整を求める仕組み。【適用】受け手の処理が追いつかず、待ち行列が増え続ける。【除外】送り手が速度を調整できない場合。【区別】一定時間あたりの上限を設けるのは Rate limiting。"
         }
       ]
     },
@@ -334,6 +366,10 @@
         {
           "title": "Rollback",
           "content": "Rollback：変更によって問題が発生した場合に、以前の状態へ戻す。"
+        },
+        {
+          "title": "★ Dry run",
+          "content": "Dry run：実際の変更を加えずに、処理対象や変更結果の見込みを確認する。【適用】一括操作の前に影響範囲を把握したい。【除外】実際に反映された結果のみを確認する依頼。"
         }
       ]
     },
@@ -379,6 +415,23 @@
         {
           "title": "Hill climbing",
           "content": "Hill climbing：小さな変更を試し、評価が改善する方向へ進み続ける。"
+        }
+      ]
+    },
+    {
+      "title": "音声・動画編集",
+      "snippets": [
+        {
+          "title": "Loudness normalization",
+          "content": "Loudness normalization：人が感じる音の大きさを基準に、音源ごとの音量を揃える。【適用】動画を切り替えたときの音量差が大きい。【除外】原音の音量差をそのまま残す必要がある。【区別】声に合わせて背景音を下げるのは Audio ducking。"
+        },
+        {
+          "title": "Audio ducking",
+          "content": "Audio ducking：会話やナレーションがある間だけ背景音の音量を自動で下げる。【適用】背景の音楽が大きくて話し声が聞き取りにくい場合。【除外】曲全体の音量を一定にしたい場合。【区別】音源同士の聴感上の音量を揃えるのは Loudness normalization。"
+        },
+        {
+          "title": "Crossfade",
+          "content": "Crossfade：前の音を徐々に小さくしながら、次の音を重ねて徐々に大きくする。【適用】音源をつなぐ境目で音が急に切り替わる。【除外】意図的に無音の間を設ける場合。"
         }
       ]
     }

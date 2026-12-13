@@ -3,12 +3,14 @@
   "additionalProperties": false,
   "properties": {
     "specifiedBehavior": {
+      "description": "利用者が希望する具体的な動作やタイミングを指定した部分の原文引用。症状、目標だけならnull。",
       "type": [
         "string",
         "null"
       ]
     },
     "rewrite": {
+      "description": "原文で指定された動作が登録語と一致すれば正式名（短い日本語の説明）を文中に入れた依頼文。未指定の解決手段は本文に加えない。",
       "type": "string"
     },
     "supplement": {
@@ -24,6 +26,7 @@
               "type": "string"
             },
             "addition": {
+              "description": "任意の検証依頼を表す完全な文。合致する登録語は正式名（平易な説明）で書く。",
               "type": "string"
             },
             "reason": {

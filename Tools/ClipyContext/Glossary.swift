@@ -3,6 +3,21 @@ import Foundation
 struct GlossaryTerm: Equatable, Sendable {
     let name: String
     let definition: String
+
+    static func hasGuidance(_ text: String) -> Bool {
+        text.contains(/【(?:適用|除外|区別)】/)
+    }
+
+    var meaning: String {
+        guard let tag = definition.firstMatch(of: /【(?:適用|除外|区別)】/) else { return definition }
+        return definition[..<tag.range.lowerBound].trimmingCharacters(in: .whitespaces)
+    }
+
+    var matchingText: String {
+        guard let tag = definition.range(of: "【適用】") else { return meaning }
+        let context = definition[tag.upperBound...].prefix { $0 != "【" }
+        return meaning + " " + context
+    }
 }
 
 enum ClipyTextDisplay {
@@ -91,8 +106,10 @@ struct Glossary {
                       content.hasPrefix(prefix) else { continue }
                 let definition = content.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !definition.isEmpty, !definition.contains(where: \.isNewline) else { continue }
+                let term = GlossaryTerm(name: name, definition: definition)
+                guard !term.meaning.isEmpty else { continue }
                 guard names.insert(name).inserted else { throw ClipyContextError.invalidGlossary }
-                terms.append(GlossaryTerm(name: name, definition: definition))
+                terms.append(term)
             }
         }
         guard allowEmpty || !terms.isEmpty else { throw ClipyContextError.emptyGlossary }
@@ -115,7 +132,11 @@ enum ContextConversion {
 
     static func applying(_ candidates: [Candidate], to original: String) -> String {
         guard !candidates.isEmpty else { return original }
-        let list = candidates.map { "- \($0.term.name)（\($0.term.definition)）" }.joined(separator: "\n")
+        let list = candidates.compactMap { candidate -> String? in
+            let meaning = candidate.term.meaning
+            return meaning.isEmpty ? nil : "- \(candidate.term.name)（\(meaning)）"
+        }.joined(separator: "\n")
+        guard !list.isEmpty else { return original }
         return original + "\n\n用語の補足（上の依頼の対象・条件・禁止事項を優先）\n" + list
     }
 }

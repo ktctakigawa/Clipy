@@ -20,6 +20,11 @@ struct ContextTests {
         check(try Glossary.decode(data) == [expected], "Read version 1, accept BOM, exclude disabled and unrelated snippets")
         check(try Glossary.decode(Data(source.replacingOccurrences(of: "\"version\":1", with: "\"version\":2").utf8)) == [], "Reject an unsupported version", throwsError: true)
         check(try Glossary.decode(Data(source.replacingOccurrences(of: "\"enabled\":false,\"snippets\"", with: "\"enabled\":true,\"snippets\"").utf8)) == [], "Reject duplicate names", throwsError: true)
+        let noMeaning = source.replacingOccurrences(of: "有効な説明です。", with: "【適用】特定の場面で使います。")
+        check(try Glossary.decode(Data(noMeaning.utf8), allowEmpty: true).isEmpty,
+              "A usage note on its own is not a definition")
+        check(try Glossary.decode(Data(source.replacingOccurrences(of: "有効な説明です。", with: "有効な説明です。【適用】表示").utf8)).first?.meaning == expected.definition,
+              "Enrich an existing definition without invalidating its original meaning")
         let terms = try CommandLine.arguments.dropFirst().first.map {
             try Glossary.load(from: URL(fileURLWithPath: $0))
         } ?? Glossary.load()
@@ -54,7 +59,7 @@ struct ContextTests {
         try runSnippetGrowthChecks()
         try runSnippetTrialChecks()
         try runSymptomSupplementChecks()
-        print("242 checks passed")
+        print("273 checks passed")
     }
 
     private static func runRewriteChecks() throws {
@@ -209,6 +214,82 @@ struct ContextTests {
               "Detect a new multiword name even without annotation brackets", throwsError: true)
         check(try withBehavior(NSNull(), original: "受付の画面に『Early queue』と出ます。", rewritten: "受付画面に『Early queue』と表示されます。", terms: [structuredTerm]).rewrite.contains("Early queue"),
               "Do not reject quoted existing text with a formal name")
+        let retry = GlossaryTerm(name: "Retry", definition: "失敗時に同じ処理を再実行する。")
+        let japaneseRetry = GlossaryTerm(name: "再試行", definition: retry.definition)
+        let retryDrafts = ["Retry（失敗した処理をやり直す仕組み）を使います。", "再試行(失敗した処理をやり直す仕組み)を使います。"]
+        check(try retryDrafts.allSatisfy { draft in
+            do {
+                _ = try withBehavior(NSNull(), original: goal, rewritten: draft, terms: [retry, japaneseRetry])
+                return false
+            } catch RewriteError.invalidResponse {
+                return true
+            }
+        }, "A newly annotated single English or Japanese name requires an exact source quotation")
+        let retryBehavior = "失敗した場合は同じ処理をもう一度実行してください。"
+        check(try retryDrafts.allSatisfy { draft in
+            try withBehavior(retryBehavior, original: retryBehavior, rewritten: draft, terms: [retry, japaneseRetry]).rewrite == draft
+        }, "Accept the prefix format when the original directly specifies that behavior")
+        check(try withBehavior(NSNull(), original: "失敗時の記録を読み直して", rewritten: "Retryable（記録名）と確認を見てください。", terms: [retry, japaneseName]).rewrite.contains("Retryable"),
+              "Do not treat a substring of a longer identifier or a bare Japanese word as a new annotated term")
+        check(try withBehavior(NSNull(), original: "表示は「Retry」です。", rewritten: "画面には「Retry」が表示されます。", terms: [retry]).rewrite.contains("「Retry」"),
+              "Preserve a quoted single-word name already present in the original")
+        check(try withBehavior(NSNull(), original: goal, rewritten: "対処します。【除外】機能", terms: [retry]).rewrite.isEmpty,
+              "Reject leaked glossary guidance in a draft", throwsError: true)
+        check(try addition(base: goal, quote: goal, text: "【適用】動作を確認してください。").supplement == nil,
+              "Discard guidance markers from a verification supplement without losing the draft")
+        let tagged = "画面に「【適用】」と出ます。"
+        check(try [tagged + "【除外】別の条件", tagged + "【適用】内部注記", "画面に「【適用】内部注記」と出ます。"].allSatisfy { text in
+            do {
+                _ = try withBehavior(NSNull(), original: tagged, rewritten: text, terms: [])
+                return false
+            } catch RewriteError.invalidResponse { return true }
+        }, "One original marker cannot authorize new or modified notes")
+        check(try withBehavior(NSNull(), original: tagged + "\nこれ何？", rewritten: tagged + "\nこれは何ですか？", terms: []).rewrite.hasPrefix(tagged),
+              "Keep literal guide text when a different line changes")
+        let step = "対象を修正してテストしてください。"
+        let flow = step + "問題がなければmainにpush。その後4に進みます。"
+        check(try addition(base: step + "その後4を進めてください。問題がなければmainにpushしてください。", quote: step,
+                           text: "関連機能も確認してください。", source: flow).rewrite.isEmpty,
+              "Reject moving a named operation past a subsequent step in verification drafts", throwsError: true)
+        check(try addition(base: "対象を修正してください。問題がなければmainにpush。その後4に進みます。",
+                           quote: "対象を修正してください。", text: "関連機能をテストしてください。", source: flow).rewrite.isEmpty,
+              "Keep the user's testing request in the base, independently of the optional supplement", throwsError: true)
+        check(try addition(base: step + "問題がなければmainにpushしてください。その後4に進みます。",
+                           quote: step, text: "関連機能も確認してください。", source: flow).supplement != nil,
+              "Keep a verification that respects the original operation order")
+        check(try withBehavior(NSNull(), original: tagged + "直し方を教えてください。",
+                               rewritten: "画面に表示が出ます。直し方を教えてください。", terms: []).rewrite.isEmpty,
+              "Reject removal of the last quoted marker from a draft", throwsError: true)
+        let lostTest = "対象を修正してください。問題がなければmainにpush。その後4に進みます。"
+        let swapped = step + "その後4を進めてください。問題がなければmainにpushしてください。"
+        check(try withBehavior(NSNull(), original: flow, rewritten: lostTest, terms: []).rewrite.isEmpty,
+              "Checking the testing request does not depend on a verification supplement", throwsError: true)
+        check(try withBehavior(NSNull(), original: flow, rewritten: swapped, terms: []).rewrite.isEmpty,
+              "Reject swapped steps without a supplement", throwsError: true)
+        check(try structured([structuredFields], base: swapped, quote: step, source: flow).rewrite.isEmpty,
+              "A solution supplement cannot bypass the base order check", throwsError: true)
+        let keptFlow = step + "問題がなければmainにpushしてください。その後4に進みます。"
+        check(try withBehavior(NSNull(), original: flow, rewritten: keptFlow, terms: []).rewrite == keptFlow,
+              "Accept a plain rewrite that keeps both testing and subsequent operations")
+        let contest = "大会用の配色を明るくしてください。"
+        check(try withBehavior(NSNull(), original: "コンテスト用の配色を明るくしてほしいです。",
+                               rewritten: contest, terms: []).rewrite == contest,
+              "A contest is not a request to run a test")
+        let trial = "保存機能が正しく動くか試してください。"
+        check(try withBehavior(NSNull(), original: "保存機能をテストしてください。",
+                               rewritten: trial, terms: []).rewrite == trial,
+              "A request to try out the behavior still requests a test")
+        let sample = "検討用のデータを作ってください。"
+        check(try withBehavior(NSNull(), original: "テスト用のデータを作ってほしいです。",
+                               rewritten: sample, terms: []).rewrite == sample,
+              "A test data label alone is not a request to run tests")
+        check(try withBehavior(NSNull(), original: "ユニットテストを実行してください。",
+                               rewritten: "作業を完了してください。", terms: []).rewrite.isEmpty,
+              "Keep testing requests for a specific test type", throwsError: true)
+        let repeatedMethod = try modelMessage(["specifiedBehavior": "テストしてください", "rewrite": retryDrafts[0],
+            "supplement": ["kind": "verification", "quote": retryDrafts[0], "addition": "Retry（失敗時の再試行）を確認してください。", "reason": "動作の検証です。"]])
+        check(try parse([thread, turn, repeatedMethod, finish], source: "テストしてください。", terms: [retry]).rewrite.isEmpty,
+              "Do not make an optional verification method mandatory in the draft as well", throwsError: true)
         let noBehavior = try modelMessage(["rewrite": rewrite, "supplement": NSNull()], includeBehavior: false)
         check(try parse([thread, turn, noBehavior, finish]).rewrite.isEmpty, "Require the specified-behavior key", throwsError: true)
         check(try withBehavior(5, original: direct, rewritten: introduced, terms: [structuredTerm]).rewrite.isEmpty,
@@ -255,6 +336,17 @@ struct ContextTests {
               "Keep dotted ASCII identifiers within a valid hypothesis and action")
         let lastSentence = "入力を連打しても、1回目しか反応しません。"
         let twoSentences = "ゲームを作っています。" + lastSentence
+        let omittedStop = String(lastSentence.dropLast())
+        check(try structured([structuredFields], base: twoSentences, quote: omittedStop).supplement?.quote == lastSentence,
+              "Recover the final Japanese stop from the exact, unique sentence in the actual draft")
+        check(try [twoSentences + lastSentence, "「" + twoSentences + "」", "書き込み後に" + lastSentence,
+                   "前提です。" + omittedStop + "でした。", "前提です。" + lastSentence + "。"].allSatisfy { draft in
+            try structured([structuredFields], base: draft, quote: omittedStop).supplement == nil
+        }, "Never extend ambiguous, quoted, partial or doubly punctuated anchors")
+        let question = "同時に編集すると変更が消えます。防げますか？"
+        check(try structured([structuredFields], base: question).supplement?.quote == "防げますか？" &&
+              structured([structuredFields], base: "「" + question + "」").supplement == nil,
+              "Allow a final question in the unique two-sentence draft without crossing quotes")
         let reducedAnchor = try structured([structuredFields], base: twoSentences)
         check(reducedAnchor.rewrite == twoSentences && reducedAnchor.supplement?.quote == lastSentence,
               "Recover the final sentence only from a short exact two-sentence solution anchor")
@@ -368,6 +460,10 @@ struct ContextTests {
         let changedDefinition = try structured([resume], source: "予約受付が集中したら保留しています。", terms: [unrelated])
         check(changedDefinition.rewrite == structuredAnchor && changedDefinition.supplement == nil,
               "Drop stale suggestions without using the original as grounding")
+        let misleadingGuide = GlossaryTerm(name: unrelated.name,
+            definition: unrelated.definition + "【除外】途中の入力内容を下書きに保存して後から再開できる仕組み")
+        check(try structured([resume], terms: [misleadingGuide]).supplement == nil,
+              "Exclude guidance-only words when deciding whether a same-name solution describes its current meaning")
         let sharedTime = resume.merging(["action": "翌日の勤務終了時点で保存し、入力内容を後日再開できる仕組み"]) { _, replacement in replacement }
         check(try structured([sharedTime], terms: [unrelated]).supplement == nil,
               "Shared generic time words do not ground an unrelated suggestion")
@@ -644,6 +740,20 @@ struct ContextTests {
         check(try privacyRequest.confirmationTerms == [fresh, address] &&
               privacyRequest.confirmationTerms == sentTerms(privacyRequest),
               "Preview the exact names and definitions across all enabled folders, including an unrelated address")
+        let guides = GlossaryTerm(name: "Example guidance", definition: "色を切り替えます。【適用】表示の調整【区別】自動ではない【除外】申請内容を下書きに保存")
+        let guidanceRequest = try RewriteRequest.prepare(original: original, terms: [guides])
+        check(try guides.meaning == "色を切り替えます。" && guidanceRequest.confirmationTerms == [guides] &&
+              sentTerms(guidanceRequest) == [guides],
+              "Strip guidance from the core meaning only, preserving the full definition sent and shown")
+        check(GlossaryTerm(name: "Tag order", definition: "色を切り替えます。【区別】例").meaning == "色を切り替えます。" &&
+              fresh.meaning == fresh.definition &&
+              ContextConversion.applying([.init(term: guides, quote: original)], to: original).hasSuffix("Example guidance（色を切り替えます。）"),
+              "Use the core definition in pasted text, tolerating optional and reordered tags without changing old definitions")
+        check(SnippetGlossarySelection.ranked([guides], for: "申請内容を下書きに保存").isEmpty,
+              "Do not rank a term because the source matches only the exclusion guidance")
+        check(SnippetGlossarySelection.ranked([guides], for: "表示の調整") == [guides] &&
+              SnippetGlossarySelection.ranked([guides], for: "自動ではない").isEmpty,
+              "Rank by the application context, excluding alternative meanings")
         let emptyRequest = try RewriteRequest.prepare(original: original, terms: [])
         check(try emptyRequest.confirmationTerms.isEmpty && sentTerms(emptyRequest).isEmpty,
               "No preview entries or outbound terms if none are eligible")
