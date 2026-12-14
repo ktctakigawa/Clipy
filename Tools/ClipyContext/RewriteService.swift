@@ -108,7 +108,7 @@ extension ClipyContextService {
         }
         let serviceDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.service
         do {
-            guard let revised = try performRewrite(original: original) else { return }
+            guard let revised = try performRewrite(original: original, serviceDeadline: serviceDeadline) else { return }
             guard ProcessInfo.processInfo.systemUptime < serviceDeadline else { throw RewriteError.reviewTimedOut }
 
             pasteboard.declareTypes([.string], owner: nil)
@@ -136,60 +136,109 @@ extension ClipyContextService {
     func performRewrite(
         original: String,
         targetName: String? = nil,
+        serviceDeadline: TimeInterval? = nil,
         verifyFocus: (() throws -> Void)? = nil
     ) throws -> String? {
-        let selection = selectedRewriteBackend
+        let deadline = serviceDeadline ?? ProcessInfo.processInfo.systemUptime + RewriteTiming.service
+        let focus = verifyFocus.map(RewriteDialogFocus.init(check:))
+        guard let backend = selectedRewriteBackend else {
+            lastRewriteDiagnosis = RewriteTrace().finish(backend: nil, outcome: .notStarted)
+            throw RewriteError.invalidProvider
+        }
+        guard let initial = try attemptRewrite(
+            original: original, selectionState: RewriteSelectionState(selection: RewriteSelection(backend: backend)), targetName: targetName,
+            deadline: deadline, focus: focus, isRegeneration: false
+        ) else { return nil }
+
+        let reviewDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + RewriteTiming.review)
+        var panel = RewritePanel(
+            stage: .review(submission: initial.submission, result: initial.result, replacementOriginal: original,
+                           rememberedCodex: initial.selectionState.rememberedCodex),
+            deadline: reviewDeadline, selectionState: initial.selectionState
+        )
+        while ProcessInfo.processInfo.systemUptime < reviewDeadline {
+            let response = presentPanel(panel, deadline: reviewDeadline, focus: focus)
+            try focus?.validate()
+            if response == .abort || ProcessInfo.processInfo.systemUptime >= reviewDeadline { break }
+            if response == .alertFirstButtonReturn {
+                guard let draft = panel.confirmedDraft,
+                      RewriteResult.isApplicable(draft, to: original) else { continue }
+                return draft
+            }
+            guard response == .alertThirdButtonReturn else { return nil }
+            guard let source = panel.regenerationSource else { continue }
+            do {
+                if let updated = try attemptRewrite(
+                    original: source, selectionState: panel.selectionState, targetName: targetName,
+                    deadline: reviewDeadline, focus: focus, isRegeneration: true,
+                    onApproval: panel.applyApprovedSelection
+                ) {
+                    panel = RewritePanel(
+                        stage: .review(submission: updated.submission, result: updated.result, replacementOriginal: original,
+                                       rememberedCodex: updated.selectionState.rememberedCodex),
+                        deadline: reviewDeadline, selectionState: updated.selectionState
+                    )
+                } else {
+                    panel.showRegenerationMessage("再生成を取り消しました。")
+                }
+            } catch {
+                try focus?.validate()
+                let failure = error as? RewriteError ?? .providerFailure
+                panel.showRegenerationMessage(failure.errorDescription)
+            }
+        }
+        throw RewriteError.reviewTimedOut
+    }
+
+    private func attemptRewrite(
+        original: String,
+        selectionState: RewriteSelectionState,
+        targetName: String?,
+        deadline: TimeInterval,
+        focus: RewriteDialogFocus?,
+        isRegeneration: Bool,
+        onApproval: ((RewriteSelectionState) -> Void)? = nil
+    ) throws -> (submission: RewriteSubmission, result: RewriteResult, selectionState: RewriteSelectionState)? {
+        var attempted = selectionState.selection
         let trace = RewriteTrace()
         var outcome = RewriteDiagnosis.Outcome.notStarted
-        defer { lastRewriteDiagnosis = trace.finish(backend: selection, outcome: outcome) }
-        guard let backend = selection else { throw RewriteError.invalidProvider }
+        defer { lastRewriteDiagnosis = trace.finish(backend: attempted.backend, outcome: outcome) }
+
         let request = try RewriteRequest.load(original)
-        let focus = verifyFocus.map(RewriteDialogFocus.init(check:))
         try focus?.validate()
-        let confirmationDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.confirmation
-        guard try confirmSubmission(request, backend: backend, targetName: targetName, deadline: confirmationDeadline, focus: focus) else { return nil }
+        let confirmationDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + RewriteTiming.confirmation)
+        let confirmation = RewritePanel(
+            stage: .confirmation(submission: RewriteSubmission(request: request, selection: selectionState.selection),
+                                 targetName: targetName, isRegeneration: isRegeneration,
+                                 rememberedCodex: selectionState.rememberedCodex),
+            deadline: confirmationDeadline, selectionState: selectionState
+        )
+        let response = presentPanel(confirmation, deadline: confirmationDeadline, focus: focus)
+        attempted = confirmation.selection
         try focus?.validate()
-        let generationDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.generation
-        let result: RewriteResult
+        if response == .abort || ProcessInfo.processInfo.systemUptime >= confirmationDeadline {
+            throw RewriteError.confirmationTimedOut
+        }
+        guard response == .alertFirstButtonReturn, let submission = confirmation.confirmedSubmission else { return nil }
+
+        let approvedState = confirmation.selectionState
+        onApproval?(approvedState)
+        let generationDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + RewriteTiming.generation)
         do {
-            guard let preview = try generatePreview(request, backend: backend, deadline: generationDeadline, focus: focus, trace: trace) else {
+            guard let result = try generatePreview(submission, deadline: generationDeadline, focus: focus, trace: trace) else {
                 outcome = .cancelled
                 return nil
             }
             try focus?.validate()
-            result = preview
+            outcome = .review(hasSupplement: result.supplement != nil)
+            return (submission, result, approvedState)
         } catch {
             outcome = .generationFailure(error)
             throw error
         }
-        let reviewDeadline = ProcessInfo.processInfo.systemUptime + RewriteTiming.review
-        outcome = .review(hasSupplement: result.supplement != nil)
-        guard let revised = try review(original: original, result: result, deadline: reviewDeadline, focus: focus),
-              RewriteResult.isApplicable(revised, to: original) else { return nil }
-        try focus?.validate()
-        return revised
     }
 
-    private func confirmSubmission(
-        _ request: RewriteRequest,
-        backend: RewriteBackend,
-        targetName: String?,
-        deadline: TimeInterval,
-        focus: RewriteDialogFocus?
-    ) throws -> Bool {
-        let panel = RewritePanel(
-            stage: .confirmation(request: request, targetName: targetName, backend: backend),
-            deadline: deadline
-        )
-        let response = presentPanel(panel, deadline: deadline, focus: focus)
-        try focus?.validate()
-        if response == .abort || ProcessInfo.processInfo.systemUptime >= deadline {
-            throw RewriteError.confirmationTimedOut
-        }
-        return response == .alertFirstButtonReturn
-    }
-
-    private func generatePreview(_ request: RewriteRequest, backend: RewriteBackend, deadline: TimeInterval,
+    private func generatePreview(_ submission: RewriteSubmission, deadline: TimeInterval,
                                  focus: RewriteDialogFocus?, trace: RewriteTrace) throws -> RewriteResult? {
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw RewriteError.timedOut }
         let state = Mutex<Result<RewriteResult, any Error>?>(nil)
@@ -197,7 +246,7 @@ extension ClipyContextService {
         let task = Task.detached(priority: .userInitiated) {
             do {
                 let result = try await SupplementDiagnostic.$report.withValue(trace.record) {
-                    try await operation(backend, request, deadline)
+                    try await operation(submission, deadline)
                 }
                 state.withLock { $0 = .success(result) }
             } catch {
@@ -206,7 +255,7 @@ extension ClipyContextService {
         }
         defer { task.cancel() }
 
-        let panel = RewritePanel(stage: .generation(backend: backend), deadline: deadline)
+        let panel = RewritePanel(stage: .generation(selection: submission.selection), deadline: deadline)
         var result: Result<RewriteResult, any Error>?
         let response = presentPanel(panel, deadline: deadline, focus: focus) {
             result = state.withLock { $0 }
@@ -218,21 +267,11 @@ extension ClipyContextService {
         return nil
     }
 
-    private func review(original: String, result: RewriteResult, deadline: TimeInterval, focus: RewriteDialogFocus?) throws -> String? {
-        let panel = RewritePanel(stage: .review(original: original, result: result), deadline: deadline)
-        let response = presentPanel(panel, deadline: deadline, focus: focus)
-        try focus?.validate()
-        if response == .abort || ProcessInfo.processInfo.systemUptime >= deadline {
-            throw RewriteError.reviewTimedOut
-        }
-        guard response == .alertFirstButtonReturn else { return nil }
-        return panel.confirmedDraft
-    }
-
     private func presentPanel(
         _ panel: RewritePanel, deadline: TimeInterval, focus: RewriteDialogFocus?, ready: () -> Bool = { false }
     ) -> NSApplication.ModalResponse {
-        present(
+        defer { panel.cancelModelRefreshes() }
+        return present(
             window: panel.window,
             buttons: panel.modalButtons,
             deadline: deadline,

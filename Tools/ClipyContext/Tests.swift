@@ -63,6 +63,9 @@ struct ContextTests {
         try await runSnippetTrialChecks()
         try runSymptomSupplementChecks()
         try runProviderChecks()
+        try runRewriteSelectionChecks()
+        try runRegenerationReviewChecks()
+        try runModelCatalogChecks()
         try runAppleChecks()
         await runTraceChecks()
         print("\(passed.withLock { $0 }) checks passed")
@@ -1158,6 +1161,204 @@ struct ContextTests {
               "Distinguish a timeout from a focus interruption")
     }
 
+    private static func runRewriteSelectionChecks() throws {
+        let defaultSelection = RewriteSelection(backend: .codex)
+        let standardArguments = CodexProcess.arguments(schemaPath: "/tmp/fixture-schema.json")
+        check(defaultSelection.codex == .standard, "Use Luna low by default for interactive Codex")
+        for model in [RewriteModelID.luna, .astra] {
+            for effort in CodexRewriteOptions.Effort.allCases {
+                let options = CodexRewriteOptions(model: model, effort: effort)
+                let arguments = CodexProcess.arguments(schemaPath: "/tmp/fixture-schema.json", options: options)
+                let expected = standardArguments.map { argument in
+                    switch argument {
+                    case "gpt-6-luna": model.rawValue
+                    case #"model_reasoning_effort="low""#: #"model_reasoning_effort="\#(effort.rawValue)""#
+                    default: argument
+                    }
+                }
+                check(arguments == expected, "Only change model and effort in Codex arguments")
+            }
+        }
+
+        let changedOptions = CodexRewriteOptions(model: .astra, effort: .max)
+        let apple = RewriteSelection(backend: .apple, codex: changedOptions)
+        let term = GlossaryTerm(name: "Example", definition: "確認の記録を残します。")
+        let other = GlossaryTerm(name: "Another", definition: "音声の速度を調整します。")
+        let original = "確認の記録をお願いします。"
+        let request = try RewriteRequest.prepare(original: original, terms: [term, other])
+        let external = RewriteSubmission(request: request, selection: defaultSelection)
+        let local = RewriteSubmission(request: request, selection: apple)
+        check(apple.codex == nil && apple == RewriteSelection(backend: .apple),
+              "Codex options cannot change a non-Codex selection")
+        check(external.previewTerms == [term, other] && local.previewTerms == [term],
+              "Switch the preview between the external payload and the local candidate")
+        check(external.matches(original: original, selection: defaultSelection),
+              "Keep the preview current for its exact request and selection")
+        check(!external.matches(original: original + " ", selection: defaultSelection) &&
+              !external.matches(original: original, selection: apple) &&
+              !external.matches(original: original, selection: RewriteSelection(backend: .codex, codex: changedOptions)),
+              "Changing source bytes, backend, or Codex options makes a preview stale")
+        let edited = try RewriteRequest.prepare(original: "音声の速度を確認してください。", terms: [term, other])
+        let regenerated = RewriteSubmission(request: edited, selection: apple)
+        check(regenerated.previewTerms == [other] &&
+              regenerated.matches(original: edited.original, selection: apple) &&
+              !regenerated.matches(original: original, selection: apple),
+              "Recalculate the preview from the edited source and bind the new result to it")
+        check(try RewriteRequest.prepare(original: "   ", terms: []).terms.isEmpty,
+              "Reject a blank source on regeneration", throwsError: true)
+        check(try RewriteRequest.prepare(original: String(repeating: "あ", count: 3_001), terms: []).terms.isEmpty,
+              "Reject an oversized source on regeneration", throwsError: true)
+    }
+
+    private static func runRegenerationReviewChecks() throws {
+        let astra = CodexRewriteOptions(model: .astra, effort: .high)
+        let codex = RewriteSelection(backend: .codex, codex: astra)
+        let request = try RewriteRequest.prepare(original: "5件を確認してください。", terms: [])
+        let submission = RewriteSubmission(request: request, selection: codex)
+
+        let reviewSelection = RewriteSelectionState(selection: codex)
+        var confirmationSelection = reviewSelection
+        confirmationSelection.select(.apple)
+        check(reviewSelection.selection == codex && confirmationSelection.selection.backend == .apple,
+              "Unapproved confirmation changes cannot modify the review selection")
+        let restoredAfterFailure = confirmationSelection
+        check(restoredAfterFailure.selection.codex == nil &&
+              !submission.matches(original: request.original, selection: restoredAfterFailure.selection),
+              "A failed Apple attempt leaves the approved selection active and invalidates the old Codex draft")
+        var nextPanel = RewriteSelectionState(
+            selection: restoredAfterFailure.selection, rememberedCodex: restoredAfterFailure.rememberedCodex
+        )
+        nextPanel.select(.codex)
+        check(nextPanel.selection == codex, "An Apple regeneration retains the previous Astra and high settings")
+
+        for status in ["再生成を取り消しました。", "書き換えに失敗しました。"] {
+            let assessment = RewriteReviewAssessment(
+                submission: submission, source: request.original, draft: "8件を調べてください。",
+                selection: confirmationSelection.selection, replacementOriginal: request.original,
+                isComposing: false, status: status
+            )
+            check(assessment.confirmedDraft == nil && assessment.notices.count == 3 &&
+                  assessment.notices.contains(status) &&
+                  assessment.notices.contains { $0.contains("数値や時刻") } &&
+                  assessment.notices.contains { $0.contains("再生成してください") },
+                  "Keep the stale and numeric warnings alongside regeneration status")
+        }
+
+        let captured = "5件を調べて。"
+        let resultMatchesCaptured = RewriteReviewAssessment(
+            submission: submission, source: request.original, draft: captured,
+            selection: codex, replacementOriginal: captured, isComposing: false, status: nil
+        )
+        check(resultMatchesCaptured.confirmedDraft == nil &&
+              resultMatchesCaptured.notices.contains { $0.contains("元の入力欄") },
+              "Disable an apply that would duplicate the initially captured input and explain why")
+        let resultMatchesEditedSource = RewriteReviewAssessment(
+            submission: submission, source: request.original, draft: request.original,
+            selection: codex, replacementOriginal: captured, isComposing: false, status: nil
+        )
+        check(resultMatchesEditedSource.confirmedDraft == request.original,
+              "Allow a draft equal to the regenerated source if it changes the captured input")
+    }
+
+    private static func runModelCatalogChecks() throws {
+        let id = RewriteModelID(rawValue: "gpt-fixture")!
+        let claude = RewriteModelID(rawValue: "claude-fixture[1m]")!
+        let gemini = RewriteModelID(rawValue: "gemini-fixture")!
+        for invalid in ["--model", "a/b", "a?b", "a#b", "a:b", "a%b", "a=b", "a..b", "a b", " a", "a\n", String(repeating: "a", count: 129)] {
+            check(RewriteModelID(rawValue: invalid) == nil, "Reject an ID that can change arguments or the request path")
+        }
+        check(claude.isSupported(by: .claude) && !claude.isSupported(by: .gemini) && !claude.isSupported(by: .codex),
+              "Support the extended Claude context suffix only for Claude")
+        let codexCache = Data(#"""
+            {"models":[
+              {"slug":"gpt-fixture","visibility":"list","default_reasoning_level":"ultra","supported_reasoning_levels":[{"effort":"minimal"},{"effort":"ultra"},{"effort":"persistent"},{"effort":"none"},{"effort":"invalid"}]},
+              {"slug":"hidden","visibility":"hide"},
+              {"slug":"gpt-fixture","visibility":"list"},
+              {"slug":"--unsafe","visibility":"list"}]}
+            """#.utf8)
+        check(try RewriteModelCatalog.codexModels(codexCache) == [
+            RewriteModel(id: id, efforts: [.none, .minimal, .ultra, .persistent], defaultEffort: .ultra)
+        ], "Read visible cached models and provider-declared reasoning levels")
+        check(try RewriteModelCatalog.codexModels(Data("broken".utf8)).isEmpty,
+              "Reject malformed Codex cache", throwsError: true)
+        check(try RewriteModelCatalog.codexModels(Data(repeating: 32, count: 4_194_305)).isEmpty,
+              "Reject an oversized Codex cache", throwsError: true)
+
+        let claudeEvent = #"""
+            {"type":"control_response","response":{"subtype":"success","request_id":"clipy-models","response":{"models":[{"value":"default"},{"value":"claude-fixture[1m]","supportedEffortLevels":["high","max"]},{"value":"--unsafe"}]}}}
+            """#
+        check(try ExternalRewrite.claudeModels(Data(claudeEvent.utf8)) == [
+            RewriteModel(id: .claudeDefault, efforts: [], defaultEffort: nil),
+            RewriteModel(id: claude, efforts: [.high, .max], defaultEffort: nil)
+        ], "Read only model metadata in the matching Claude initialization response")
+        check(try ExternalRewrite.claudeModels(Data(claudeEvent.replacingOccurrences(of: "clipy-models", with: "different").utf8)).isEmpty,
+              "Reject unrelated Claude initialization responses", throwsError: true)
+        let standard = try ExternalRewrite.claudeArguments(.standard)
+        check(!standard.contains("--model") && !standard.contains("--effort"), "Omit default Claude options")
+        check(try ExternalRewrite.claudeArguments(.init(model: claude, effort: .max))
+                  == standard + ["--model", claude.rawValue, "--effort", "max"],
+              "Pass a Claude model and effort while preserving generation restrictions")
+
+        let page = Data(#"""
+            {"models":[
+              {"name":"models/gemini-fixture","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-preview-tts","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-tts-preview","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/gemini-native-audio-preview","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/imagen-4.0-generate","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/veo-3.0-generate","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/lyria-realtime","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/future-modal","supportedGenerationMethods":["generateContent"],"supportedOutputModalities":["IMAGE"]},
+              {"name":"models/future-invalid","supportedGenerationMethods":["generateContent"],"outputModalities":"TEXT"},
+              {"name":"models/future-image-text","supportedGenerationMethods":["generateContent"],"outputModalities":["IMAGE","TEXT"]},
+              {"name":"models/future-text","supportedGenerationMethods":["generateContent"],"supportedOutputModalities":["TEXT"]},
+              {"name":"models/gemini-image-preview","supportedGenerationMethods":["generateContent"]},
+              {"name":"models/tts-improved","supportedGenerationMethods":["generateContent"],"outputModalities":["TEXT","AUDIO"]},
+              {"name":"models/embed","supportedGenerationMethods":["embedContent"]},
+              {"name":"models/a/b","supportedGenerationMethods":["generateContent"]}],
+              "nextPageToken":"opaque&value"}
+            """#.utf8)
+        let decoded = try GeminiRewrite.modelPage(page)
+        check(decoded.models.map { $0.id.rawValue } == [
+            gemini.rawValue, "future-image-text", "future-text", "gemini-image-preview", "tts-improved"
+        ] && decoded.next == "opaque&value",
+              "Filter Gemini models using output metadata and known non-text families without excluding names containing image")
+        let list = try GeminiRewrite.modelListRequest(key: "fixture", timeout: 8, page: decoded.next)
+        let url = list.url!
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        check(list.httpMethod == "GET" && list.httpBody == nil && url.host == "generativelanguage.googleapis.com" &&
+              url.path == "/v1beta/models" && query?.map(\.name) == ["pageSize", "pageToken"] &&
+              query?.last?.value == decoded.next && list.value(forHTTPHeaderField: "x-goog-api-key") == "fixture",
+              "Request Gemini metadata without source data or credentials in the URL")
+        let send = try GeminiRewrite.makeRequest(input: Data("synthetic request".utf8), schema: Data(#"{"type":"object"}"#.utf8),
+                                                  key: "fixture", timeout: 8, model: gemini)
+        let body = send.httpBody.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        check(send.url?.path == "/v1beta/models/gemini-fixture:generateContent" &&
+              body.contains("JSON Schema") && body.contains("synthetic request") && !body.contains("responseJsonSchema"),
+              "Pass the exact Gemini model in one fixed-host request with a text schema instruction")
+
+        let request = try RewriteRequest.prepare(original: "文を確認して。", terms: [])
+        var state = RewriteSelectionState(selection: RewriteSelection(backend: .codex))
+        state.selectModel(id, effort: .persistent)
+        let draft = RewriteSubmission(request: request, selection: state.selection)
+        state.select(.claude)
+        state.selectModel(claude, effort: .max)
+        state.select(.gemini)
+        state.selectModel(gemini, effort: nil)
+        state.select(.apple)
+        check(state.selection.model == nil && state.selection.effort == nil, "Keep Apple on-device with the system model")
+        state.select(.codex)
+        check(state.selection.model == id && state.selection.effort == .persistent &&
+              draft.matches(original: request.original, selection: state.selection),
+              "Restore the exact Codex selection after switching through other providers")
+        state.selectModel(id, effort: .ultra)
+        check(!draft.matches(original: request.original, selection: state.selection), "Changing only model effort makes a draft stale")
+        state.select(.claude)
+        check(state.selection.model == claude && state.selection.effort == .max, "Restore the exact Claude settings")
+        state.select(.gemini)
+        check(state.selection.model == gemini && state.selection.effort == nil, "Restore the exact Gemini model")
+    }
+
     private static func runProviderChecks() throws {
         let request = try RewriteRequest.prepare(original: "設定を確認して。", terms: [
             GlossaryTerm(name: "Example", definition: "確認用【適用】確認時。")
@@ -1186,16 +1387,31 @@ struct ContextTests {
             check(try GeminiRewrite.makeRequest(input: input, schema: schema, key: badKey, timeout: 15).httpBody == nil,
                   "Reject invalid keys before sending", throwsError: true)
         }
-        func gemini(_ part: [String: Any], finish: String = "STOP", count: Int = 1) throws -> Data {
-            let candidate: [String: Any] = ["content": ["parts": [part]], "finishReason": finish]
+        func gemini(_ parts: [[String: Any]], finish: String = "STOP", count: Int = 1) throws -> Data {
+            let candidate: [String: Any] = ["content": ["parts": parts], "finishReason": finish]
             return try JSONSerialization.data(withJSONObject: ["candidates": Array(repeating: candidate, count: count)])
         }
-        let response = try GeminiRewrite.responseText(gemini(["text": draft, "thoughtSignature": "opaque"]))
+        let response = try GeminiRewrite.responseText(gemini([["text": draft, "thoughtSignature": "opaque"]]))
         check(try CodexEvents.validated(response, request: request).rewrite == "設定を確認してください。",
               "Validate a Gemini text response without inserting metadata")
-        for unsafe in try [gemini(["text": draft], count: 2), gemini(["text": draft], finish: "MAX_TOKENS"),
-                           gemini(["text": draft, "functionCall": [:]]), gemini(["text": draft, "thought": true]),
-                           Data(repeating: 32, count: 262_145), Data(#"{"error":{"message":"private"}}"#.utf8)] {
+        let fragment = draft.index(draft.startIndex, offsetBy: draft.count / 2)
+        let pieces = [["text": String(draft[..<fragment])], ["text": String(draft[fragment...]), "thoughtSignature": "opaque"]]
+        let reconstructed = try GeminiRewrite.responseText(gemini(pieces))
+        check(reconstructed == Data(draft.utf8) && (try? CodexEvents.validated(reconstructed, request: request).rewrite) == "設定を確認してください。",
+              "Join Gemini text parts in order, then validate a single JSON draft")
+        let secondDraft = try GeminiRewrite.responseText(gemini([["text": draft], ["text": draft]]))
+        check(try CodexEvents.validated(secondDraft, request: request).rewrite.isEmpty,
+              "Reject multiple complete drafts after joining Gemini text parts", throwsError: true)
+        for unsafe in try [
+            gemini([["text": draft]], count: 2), gemini([["text": draft]], finish: "MAX_TOKENS"),
+            gemini([["text": draft], ["functionCall": [:]]]),
+            gemini([["text": draft], ["text": "", "thought": true]]),
+            gemini([["text": draft], ["text": "", "inlineData": [:]]]),
+            gemini([["text": draft], ["text": "", "unexpected": true]]),
+            gemini([["text": draft], ["text": "", "thoughtSignature": 1]]),
+            gemini([]), gemini([["text": " "], ["text": "\n"]]),
+            Data(repeating: 32, count: 262_145), Data(#"{"error":{"message":"private"}}"#.utf8)
+        ] {
             check(try GeminiRewrite.responseText(unsafe).isEmpty, "Reject unsafe Gemini responses", throwsError: true)
         }
         func claude(_ result: String, turns: Int = 1, failed: Bool = false) throws -> Data {

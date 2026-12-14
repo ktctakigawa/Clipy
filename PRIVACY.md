@@ -20,6 +20,11 @@ Clipy Context uses Accessibility permission to read the focused text field
 when you press Command-Shift-R and to replace the text if you confirm.
 The rewrite service uses selected text instead. The menu lets you choose
 Codex (the default), Apple on-device processing, Claude, or Gemini.
+You can change the provider and model in the rewrite dialogs. Codex and Claude
+also offer reasoning effort when supported by the model. These dialog choices
+apply only to the current rewrite session. The model refresh button rereads the
+local Codex model cache. For Claude and Gemini it requests model metadata from
+the selected provider without sending the source text or glossary.
 For Codex or Claude, confirming submission sends the text and eligible
 glossary names and definitions through your signed-in account for that
 provider. Gemini sends the same data to Google using a dedicated key from
@@ -35,7 +40,9 @@ exceeds the limit, only selected relevant entries are sent. Before submitting,
 review the source text and use the glossary preview to see the exact names and
 definitions included in that request. Cancel before sending if any of that
 information should stay on your Mac. Canceling after submission does not undo
-it.
+it. If you edit the source and regenerate, Clipy recalculates the glossary
+selection and asks for confirmation with the edited source and chosen provider
+before generating again.
 
 The interactive snippet test also asks before sending. The noninteractive
 `--rewrite` command processes each supplied input immediately without a

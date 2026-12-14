@@ -60,3 +60,134 @@ enum RewriteBackend: String, CaseIterable, Sendable {
         }
     }
 }
+
+struct CodexRewriteOptions: Equatable, Sendable {
+    typealias Model = RewriteModelID
+    typealias Effort = RewriteEffort
+
+    let model: Model
+    let effort: Effort?
+
+    static let standard = Self(model: .luna, effort: .low)
+}
+
+struct RewriteSelection: Equatable, Sendable {
+    let backend: RewriteBackend
+    let codex: CodexRewriteOptions?
+
+    let claude: ClaudeRewriteOptions?
+    let gemini: RewriteModelID?
+
+    init(backend: RewriteBackend, codex: CodexRewriteOptions = .standard,
+         claude: ClaudeRewriteOptions = .standard, gemini: RewriteModelID = .geminiDefault) {
+        self.backend = backend
+        self.codex = backend == .codex ? codex : nil
+        self.claude = backend == .claude ? claude : nil
+        self.gemini = backend == .gemini ? gemini : nil
+    }
+
+    var model: RewriteModelID? { codex?.model ?? claude?.model ?? gemini }
+    var effort: RewriteEffort? { codex?.effort ?? claude?.effort }
+
+    var displayName: String {
+        guard let model else { return backend.displayName }
+        let specificity = effort.map { " / \($0.rawValue)" } ?? ""
+        return "\(backend.displayName)（\(model.rawValue)\(specificity)）"
+    }
+}
+
+struct ClaudeRewriteOptions: Equatable, Sendable {
+    let model: RewriteModelID
+    let effort: RewriteEffort?
+
+    static let standard = Self(model: .claudeDefault, effort: nil)
+}
+
+struct RewriteSubmission: Sendable {
+    let request: RewriteRequest
+    let selection: RewriteSelection
+
+    var previewTerms: [GlossaryTerm] {
+        guard selection.backend.isOnDevice else { return request.confirmationTerms }
+        return SnippetGlossarySelection.ranked(request.terms, for: request.original).prefix(1).map {
+            GlossaryTerm(name: ClipyTextDisplay.visible($0.name), definition: ClipyTextDisplay.visible($0.definition))
+        }
+    }
+
+    func matches(original: String, selection: RewriteSelection) -> Bool {
+        original.utf8.elementsEqual(request.original.utf8) && self.selection == selection
+    }
+
+    func generate(deadline: TimeInterval) async throws -> RewriteResult {
+        if let codex = selection.codex {
+            return try CodexRewrite.generate(request, deadline: deadline, options: codex)
+        }
+        if let claude = selection.claude {
+            return try ExternalRewrite.generate(.claude, request: request, deadline: deadline, options: claude)
+        }
+        if let gemini = selection.gemini {
+            return try await GeminiRewrite.generate(request, deadline: deadline, model: gemini)
+        }
+        return try await selection.backend.generate(request, deadline: deadline)
+    }
+}
+
+struct RewriteSelectionState: Equatable {
+    private(set) var selection: RewriteSelection
+    private(set) var rememberedCodex: CodexRewriteOptions
+    private(set) var rememberedClaude: ClaudeRewriteOptions
+    private(set) var rememberedGemini: RewriteModelID
+    var catalogs: [RewriteBackend: [RewriteModel]] = [:]
+
+    init(selection: RewriteSelection, rememberedCodex: CodexRewriteOptions = .standard) {
+        self.selection = selection
+        self.rememberedCodex = selection.codex ?? rememberedCodex
+        rememberedClaude = selection.claude ?? .standard
+        rememberedGemini = selection.gemini ?? .geminiDefault
+    }
+
+    mutating func select(_ backend: RewriteBackend, codex: CodexRewriteOptions? = nil) {
+        if backend == .codex, let codex { rememberedCodex = codex }
+        selection = RewriteSelection(backend: backend, codex: rememberedCodex,
+                                     claude: rememberedClaude, gemini: rememberedGemini)
+    }
+
+    mutating func selectModel(_ id: RewriteModelID, effort: RewriteEffort?) {
+        let backend = selection.backend
+        guard id.isSupported(by: backend) else { return }
+        switch backend {
+        case .codex: rememberedCodex = CodexRewriteOptions(model: id, effort: effort)
+        case .claude: rememberedClaude = ClaudeRewriteOptions(model: id, effort: effort)
+        case .gemini: rememberedGemini = id
+        case .apple: return
+        }
+        select(backend)
+    }
+}
+
+struct RewriteReviewAssessment {
+    let current: Bool
+    let sourceIsValid: Bool
+    let confirmedDraft: String?
+    let notices: [String]
+
+    init(submission: RewriteSubmission, source: String, draft: String, selection: RewriteSelection,
+         replacementOriginal: String, isComposing: Bool, status: String?) {
+        current = submission.matches(original: source, selection: selection)
+        sourceIsValid = (try? ContextConversion.check(source)) != nil
+        let changedNumbers = RewriteResult.numbers(in: submission.request.original) != RewriteResult.numbers(in: draft)
+        let applicable = RewriteResult.isApplicable(draft, to: replacementOriginal)
+        confirmedDraft = current && !isComposing && applicable ? draft : nil
+
+        var messages = status.map { [$0] } ?? []
+        if !sourceIsValid {
+            messages.append("原文は空白以外の文章を3,000文字以内で入力してください。")
+        } else if !current {
+            messages.append("原文または設定が変わりました。置き換えるには再生成してください。")
+        } else if !applicable {
+            messages.append("書き換え案は空白以外の文章に編集し、元の入力欄と異なる内容にしてください。")
+        }
+        if changedNumbers { messages.append("数値や時刻に違いがあります。原文と照らし合わせてください。") }
+        notices = messages
+    }
+}

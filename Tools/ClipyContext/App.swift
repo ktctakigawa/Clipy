@@ -26,7 +26,7 @@ private final class CandidateDocumentView: NSView {
 @MainActor
 final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var running = false
-    let rewriteOperation: @Sendable (RewriteBackend, RewriteRequest, TimeInterval) async throws -> RewriteResult
+    let rewriteOperation: @Sendable (RewriteSubmission, TimeInterval) async throws -> RewriteResult
     var lastRewriteDiagnosis: RewriteDiagnosis?
     private var diagnosisMenuItem: NSMenuItem?
     private var backendMenuItem: NSMenuItem?
@@ -45,12 +45,17 @@ final class ClipyContextService: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var interruptionToken: UUID?
 
     override init() {
-        rewriteOperation = { try await $0.generate($1, deadline: $2) }
+        rewriteOperation = { try await $0.generate(deadline: $1) }
         super.init()
     }
 
     init(rewriteOperation: @escaping @Sendable (RewriteRequest, TimeInterval) throws -> RewriteResult) {
-        self.rewriteOperation = { _, request, deadline in try rewriteOperation(request, deadline) }
+        self.rewriteOperation = { submission, deadline in try rewriteOperation(submission.request, deadline) }
+        super.init()
+    }
+
+    init(submissionOperation: @escaping @Sendable (RewriteSubmission, TimeInterval) async throws -> RewriteResult) {
+        rewriteOperation = submissionOperation
         super.init()
     }
 
