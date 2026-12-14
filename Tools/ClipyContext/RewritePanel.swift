@@ -70,27 +70,52 @@ private final class RewriteSurface: NSView {
 }
 
 @MainActor
-final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
+final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @preconcurrency NSTextStorageDelegate {
     enum Stage {
-        case confirmation(request: RewriteRequest, targetName: String?, backend: RewriteBackend)
-        case generation(backend: RewriteBackend)
-        case review(original: String, result: RewriteResult)
+        case confirmation(submission: RewriteSubmission, targetName: String?, isRegeneration: Bool = false, rememberedCodex: CodexRewriteOptions = .standard)
+        case generation(selection: RewriteSelection)
+        case review(submission: RewriteSubmission, result: RewriteResult, replacementOriginal: String? = nil,
+                    rememberedCodex: CodexRewriteOptions = .standard)
     }
 
     let window: NSPanel
     private(set) var modalButtons: [NSButton] = []
     private(set) var firstResponder: NSView?
     private var primary: NSButton?
-    private let deadline: TimeInterval
     private let bodyWidth: CGFloat
     private let maximumHeight: CGFloat
-    private let clock = NSTextField(labelWithString: "")
-    private var lastSeconds = -1
-    private var original: String?
+    private var generated: RewriteSubmission?
+    private var replacementOriginal: String?
+    private var confirmationRequest: RewriteRequest?
+    private var regenerate: NSButton?
+    private var regenerationMessage: String?
+    private var scopeLabel: NSTextField?
+    private var regenerationDestination: NSTextField?
+    private var confirmationToggle: NSButton?
+    private var previewTerms: [GlossaryTerm] = []
+    private var scope = ""
+    private var editorHasMarkedText = false
+    private let backendPicker = NSPopUpButton()
+    private let modelPicker = NSPopUpButton()
+    private let effortPicker = NSPopUpButton()
+    private let customModel = NSTextField()
+    private let applyModelButton = NSButton()
+    private let refreshModels = NSButton()
+    private let modelStatus = NSTextField(wrappingLabelWithString: "")
+    private var availableModels: [RewriteModel] = []
+    private weak var selectionContainer: NSView?
+    private var customModelRow: NSView?
+    private var showingCustomModel = false
+    private var availableEfforts: [RewriteEffort?] = []
+    private var modelTasks: [RewriteBackend: Task<Void, Never>] = [:]
+    private var modelMessages: [RewriteBackend: String] = [:]
+    private(set) var selectionState = RewriteSelectionState(selection: RewriteSelection(backend: .codex))
+    var selection: RewriteSelection { selectionState.selection }
     private var originEditor: NSTextView?
-    private var confirmationPreview: (editor: NSTextView, original: NSAttributedString, request: RewriteRequest)?
+    private var confirmationPreview: (editor: NSTextView, original: NSAttributedString)?
     private var showingConfirmationTerms = false
     private var draft: NSTextView?
+    private var sourceCount: NSTextField?
     private var draftCount: NSTextField?
     private var warning: NSTextField?
     private var supplement: RewriteSupplement?
@@ -101,21 +126,53 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
     private var editingSupplement = false
     private var positionedEditors = false
 
-    var confirmedDraft: String? {
-        guard primary?.isEnabled == true else { return nil }
-        return draft?.string
+    var confirmedDraft: String? { hasPendingModel ? nil : reviewAssessment?.confirmedDraft }
+
+    private var reviewAssessment: RewriteReviewAssessment? {
+        guard let generated, let source = originEditor?.string, let text = draft?.string,
+              let replacementOriginal else { return nil }
+        return RewriteReviewAssessment(
+            submission: generated, source: source, draft: text, selection: selection,
+            replacementOriginal: replacementOriginal, isComposing: hasMarkedText, status: regenerationMessage
+        )
     }
 
-    init(stage: Stage, deadline: TimeInterval) {
-        self.deadline = deadline
+    var regenerationSource: String? {
+        guard !hasMarkedText, !hasPendingModel, let source = originEditor?.string,
+              (try? ContextConversion.check(source)) != nil else { return nil }
+        return source
+    }
+
+    private var modelInput: String { customModel.currentEditor()?.string ?? customModel.stringValue }
+
+    private var hasPendingModel: Bool {
+        !modelInput.isEmpty || (customModel.currentEditor() as? NSTextView)?.hasMarkedText() == true
+    }
+
+    var confirmedSubmission: RewriteSubmission? {
+        guard !hasPendingModel, let confirmationRequest else { return nil }
+        return RewriteSubmission(request: confirmationRequest, selection: selection)
+    }
+
+    private var hasMarkedText: Bool {
+        originEditor?.hasMarkedText() == true || draft?.hasMarkedText() == true ||
+            (customModel.currentEditor() as? NSTextView)?.hasMarkedText() == true
+    }
+
+    func showRegenerationMessage(_ message: String?) {
+        regenerationMessage = message
+        updateDraft()
+    }
+
+    init(stage: Stage, deadline: TimeInterval, selectionState transferredState: RewriteSelectionState? = nil) {
         let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1_050, height: 740)
         let ideal: NSSize
         switch stage {
-        case .confirmation: ideal = NSSize(width: 650, height: 525)
+        case .confirmation: ideal = NSSize(width: 650, height: 585)
         case .generation: ideal = NSSize(width: 485, height: 245)
-        case let .review(original, result):
-            let longDraft = max(original.count, result.rewrite.count) > 440
-            ideal = NSSize(width: longDraft ? 960 : 860, height: 676)
+        case let .review(submission, result, _, _):
+            let longDraft = max(submission.request.original.count, result.rewrite.count) > 440
+            ideal = NSSize(width: longDraft ? 960 : 860, height: 720)
         }
         let width = min(ideal.width, max(320, visible.width - 56))
         maximumHeight = min(ideal.height, max(230, visible.height - 76))
@@ -140,36 +197,41 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         let body: NSView
 
         switch stage {
-        case let .confirmation(request, targetName, backend):
-            title = backend.isOnDevice ? "Appleの端末内処理を確認" : "\(backend.displayName)に送信する内容を確認"
-            subtitle = targetName == nil ? "選択した文章を書き換えます" : "現在の入力欄の全文を書き換えます"
+        case let .confirmation(submission, targetName, isRegeneration, rememberedCodex):
+            title = "書き換え内容を確認"
+            subtitle = isRegeneration ? "編集した原文で再生成します"
+                : (targetName == nil ? "選択した文章を書き換えます" : "現在の入力欄の全文を書き換えます")
             symbol = "text.page"
-            primary = primaryButton(backend.isOnDevice ? "端末内で書き換える" : "送信して書き換える")
-            body = confirmation(request: request, targetName: targetName, backend: backend)
-        case let .generation(backend):
-            title = "\(backend.displayName)で書き換えています"
-            subtitle = "原文と用語の定義を照合しています"
+            primary = primaryButton("")
+            selectionState = transferredState ?? RewriteSelectionState(selection: submission.selection, rememberedCodex: rememberedCodex)
+            body = confirmation(submission: submission, targetName: targetName, isRegeneration: isRegeneration)
+        case let .generation(selection):
+            title = "書き換えています"
+            subtitle = selection.displayName
             symbol = "sparkles"
             body = generating()
-        case let .review(original, result):
+        case let .review(submission, result, replacementOriginal, rememberedCodex):
             title = "書き換え案を確認"
-            subtitle = "必要なら編集し、内容を確認してから置き換えてください"
+            subtitle = "原文を編集して再生成するか、案を編集して置き換えられます"
             symbol = "rectangle.split.2x1"
             primary = primaryButton("置き換える")
-            body = comparison(original: original, result: result)
+            self.replacementOriginal = replacementOriginal ?? submission.request.original
+            selectionState = transferredState ?? RewriteSelectionState(selection: submission.selection, rememberedCodex: rememberedCodex)
+            body = comparison(submission: submission, result: result)
         }
 
         window.title = title
         modalButtons = primary.map { [$0, cancel] } ?? [cancel]
+        if let regenerate { modalButtons.append(regenerate) }
         install(body: body, header: header(title: title, subtitle: subtitle, symbol: symbol), cancel: cancel)
         update()
     }
 
     func update() {
-        let seconds = max(0, Int(ceil(deadline - ProcessInfo.processInfo.systemUptime)))
-        if seconds != lastSeconds {
-            lastSeconds = seconds
-            clock.stringValue = String(format: "残り %d:%02d", seconds / 60, seconds % 60)
+        if editorHasMarkedText != hasMarkedText {
+            editorHasMarkedText = hasMarkedText
+            refreshConfirmation()
+            updateDraft()
         }
         if !positionedEditors && window.isVisible {
             originEditor?.scrollRangeToVisible(NSRange(location: 0, length: 0))
@@ -197,6 +259,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         var actions: [NSView] = [spacer, cancel]
+        if let regenerate { actions.append(regenerate) }
         if let primary { actions.append(primary) }
         let footer = horizontal(actions, spacing: 8)
         let divider = NSBox()
@@ -239,73 +302,307 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
 
     private func header(title: String, subtitle: String, symbol: String) -> NSView {
         let title = label(title, font: .systemFont(ofSize: 21, weight: .semibold))
-        let subtitle = label(subtitle, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
-        subtitle.lineBreakMode = .byTruncatingTail
+        let subtitle = wrapping(subtitle, width: bodyWidth - 48, font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
         let copy = vertical([title, subtitle], spacing: 4)
         copy.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        clock.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        clock.textColor = .secondaryLabelColor
-        let countdown = horizontal([image("clock", color: .secondaryLabelColor, size: 15), clock], spacing: 5)
-        countdown.setContentHuggingPriority(.required, for: .horizontal)
-        countdown.setContentCompressionResistancePriority(.required, for: .horizontal)
         let icon = image(symbol, color: .controlAccentColor, size: 20)
         let tile = surface(icon, inset: 8, tint: .controlAccentColor, strength: 0.11)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let header = horizontal([tile, copy, spacer, countdown], spacing: 12)
+        let header = horizontal([tile, copy], spacing: 12)
         header.alignment = .top
         return header
     }
 
-    private func confirmation(request: RewriteRequest, targetName: String?, backend: RewriteBackend) -> NSView {
+    private func selectionControls() -> NSView {
+        if selectionState.catalogs[.codex] == nil {
+            selectionState.catalogs[.codex] = (try? RewriteModelCatalog.localCodexModels()) ?? RewriteModel.fallback(for: .codex)
+        }
+        func control(_ picker: NSPopUpButton, title: String) -> NSView {
+            picker.target = self
+            picker.action = #selector(changeSelection(_:))
+            picker.setAccessibilityLabel(title)
+            return vertical([label(title, font: .systemFont(ofSize: 12, weight: .semibold)), picker], spacing: 3)
+        }
+
+        backendPicker.addItems(withTitles: RewriteBackend.allCases.map(\.displayName))
+        let backend = control(backendPicker, title: "書き換え先")
+        let model = control(modelPicker, title: "モデル")
+        let effort = control(effortPicker, title: "エフォート")
+        modelPicker.widthAnchor.constraint(equalToConstant: min(190, bodyWidth - 104)).isActive = true
+        modelPicker.cell?.lineBreakMode = .byTruncatingMiddle
+        refreshModels.title = "モデル一覧を更新"
+        refreshModels.bezelStyle = .rounded
+        refreshModels.target = self
+        refreshModels.action = #selector(refreshModelList(_:))
+        refreshModels.keyEquivalent = ""
+        let idLabel = label("モデルID", font: .systemFont(ofSize: 12, weight: .semibold))
+        customModel.placeholderString = "一覧にないモデルID"
+        customModel.setAccessibilityLabel("モデルID")
+        customModel.widthAnchor.constraint(equalToConstant: min(275, bodyWidth - 145)).isActive = true
+        customModel.delegate = self
+        customModel.target = self
+        customModel.action = #selector(chooseCustomModel(_:))
+        applyModelButton.title = "モデルIDを適用"
+        applyModelButton.target = self
+        applyModelButton.action = #selector(chooseCustomModel(_:))
+        applyModelButton.bezelStyle = .rounded
+        applyModelButton.keyEquivalent = ""
+        let customRow = horizontal([idLabel, customModel, applyModelButton], spacing: 5)
+        customModelRow = customRow
+        modelStatus.font = .systemFont(ofSize: 12)
+        modelStatus.textColor = .secondaryLabelColor
+        modelStatus.preferredMaxLayoutWidth = bodyWidth
+        modelStatus.widthAnchor.constraint(equalToConstant: bodyWidth).isActive = true
+        modelStatus.lineBreakMode = .byCharWrapping
+        let compact = bodyWidth >= 550
+        let modelControls: [NSView]
+        if compact {
+            let row = horizontal([backend, model, effort, refreshModels], spacing: 10)
+            row.alignment = .bottom
+            modelControls = [row]
+        } else {
+            let providerRow = horizontal([backend, refreshModels], spacing: 12)
+            providerRow.alignment = .bottom
+            modelControls = [providerRow, horizontal([model, effort], spacing: 12)]
+        }
+        let controls = vertical(modelControls + [customRow, modelStatus], spacing: 6)
+        selectionContainer = controls
+        updateModelControls()
+        return controls
+    }
+
+    private func updateModelControls() {
+        let backend = selection.backend
+        backendPicker.selectItem(withTitle: backend.displayName)
+        availableModels = selectionState.catalogs[backend] ?? RewriteModel.fallback(for: backend)
+        if let current = selection.model, !availableModels.contains(where: { $0.id == current }) {
+            availableModels.insert(RewriteModel(id: current, efforts: manualEfforts(for: backend), defaultEffort: nil), at: 0)
+        }
+        modelPicker.removeAllItems()
+        modelPicker.addItems(withTitles: availableModels.map { $0.id.rawValue })
+        if let current = selection.model { modelPicker.selectItem(withTitle: current.rawValue) }
+        if backend == .apple {
+            modelPicker.addItem(withTitle: "端末内の標準モデル")
+        } else {
+            modelPicker.menu?.addItem(.separator())
+            modelPicker.addItem(withTitle: "モデル名を入力…")
+        }
+
+        let model = availableModels.first { $0.id == selection.model }
+        let supported = model?.efforts ?? []
+        let currentEffort = selection.effort
+        availableEfforts = [nil] + supported.map(Optional.some)
+        if let currentEffort, !supported.contains(currentEffort) { availableEfforts.append(currentEffort) }
+        effortPicker.removeAllItems()
+        effortPicker.addItems(withTitles: availableEfforts.map { $0?.rawValue ?? "既定" })
+        effortPicker.selectItem(at: availableEfforts.firstIndex(of: currentEffort) ?? 0)
+        modelPicker.isEnabled = backend != .apple
+        effortPicker.isEnabled = !supported.isEmpty || currentEffort != nil
+        customModel.isEnabled = backend != .apple
+        applyModelButton.isEnabled = backend != .apple
+        refreshModels.isEnabled = backend != .apple && modelTasks[backend] == nil
+        customModelRow?.isHidden = !showingCustomModel || backend == .apple
+        let selected = selection.model.map { $0.rawValue.count > 22 } == true ? [selection.displayName] : []
+        let message: String?
+        if hasPendingModel {
+            let id = RewriteModelID(rawValue: modelInput)
+            message = id?.isSupported(by: backend) == true
+                ? "入力したモデルIDを使用するには「モデルIDを適用」を押してください。"
+                : "利用できる形式のモデルIDを入力してください。"
+        } else {
+            message = modelMessages[backend]
+        }
+        modelStatus.stringValue = (selected + (message.map { [$0] } ?? [])).joined(separator: "\n")
+        modelStatus.isHidden = modelStatus.stringValue.isEmpty
+        refreshModels.toolTip = backend == .codex ? "Codexが保存したローカル一覧を読み込みます。" : nil
+    }
+
+    private func manualEfforts(for backend: RewriteBackend) -> [RewriteEffort] {
+        switch backend {
+        case .codex: RewriteEffort.allCases
+        case .claude: RewriteModel.standardCodexEfforts
+        case .apple, .gemini: []
+        }
+    }
+
+    @objc private func changeSelection(_ sender: NSPopUpButton) {
+        if sender === backendPicker {
+            let backends = RewriteBackend.allCases
+            let index = backendPicker.indexOfSelectedItem
+            guard backends.indices.contains(index) else { return }
+            if selection.backend != backends[index] {
+                customModel.stringValue = ""
+                showingCustomModel = false
+            }
+            selectionState.select(backends[index])
+        } else if sender === modelPicker {
+            if modelPicker.selectedItem?.title == "モデル名を入力…" {
+                showingCustomModel = true
+                updateModelControls()
+                resizeScrollableBody()
+                window.makeFirstResponder(customModel)
+                return
+            }
+            let index = modelPicker.indexOfSelectedItem
+            guard availableModels.indices.contains(index) else { return }
+            showingCustomModel = false
+            customModel.stringValue = ""
+            let model = availableModels[index]
+            selectionState.selectModel(model.id, effort: model.defaultEffort)
+        } else if let model = selection.model, availableEfforts.indices.contains(effortPicker.indexOfSelectedItem) {
+            selectionState.selectModel(model, effort: availableEfforts[effortPicker.indexOfSelectedItem])
+        }
+        selectionChanged()
+    }
+
+    @objc private func chooseCustomModel(_ sender: NSControl) {
+        let backend = selection.backend
+        let input = modelInput
+        guard !hasMarkedText, let model = RewriteModelID(rawValue: input), model.isSupported(by: backend) else {
+            modelMessages[backend] = "利用できる形式のモデルIDを入力してください。"
+            updateModelControls()
+            resizeScrollableBody()
+            return
+        }
+        let entry = availableModels.first { $0.id == model }
+        selectionState.selectModel(model, effort: entry?.defaultEffort)
+        modelMessages[backend] = nil
+        window.makeFirstResponder(nil)
+        customModel.stringValue = ""
+        showingCustomModel = false
+        selectionChanged()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard notification.object as? NSTextField === customModel else { return }
+        updateModelControls()
+        refreshConfirmation()
+        updateDraft()
+        resizeScrollableBody()
+    }
+
+    @objc private func refreshModelList(_ sender: NSButton) {
+        let backend = selection.backend
+        guard backend != .apple, modelTasks[backend] == nil else { return }
+        let deadline = ProcessInfo.processInfo.systemUptime + 22
+        modelMessages[backend] = "モデル一覧を取得しています。"
+        modelTasks[backend] = Task { [weak self] in
+            let worker = Task.detached(priority: .userInitiated) {
+                try await RewriteModelCatalog.fetch(backend, deadline: deadline)
+            }
+            let result = await withTaskCancellationHandler { await worker.result } onCancel: { worker.cancel() }
+            guard let self, !Task.isCancelled else { return }
+            self.modelTasks[backend] = nil
+            switch result {
+            case .success(let models):
+                self.selectionState.catalogs[backend] = models
+                self.modelMessages[backend] = "利用できるモデルを\(models.count)件取得しました。"
+            case .failure:
+                self.modelMessages[backend] = "モデル一覧を取得できませんでした。選択中のモデルを引き続き使えます。"
+            }
+            if self.selection.backend == backend {
+                self.updateModelControls()
+                self.resizeScrollableBody()
+            }
+        }
+        updateModelControls()
+        resizeScrollableBody()
+    }
+
+    func cancelModelRefreshes() {
+        for task in modelTasks.values { task.cancel() }
+        for backend in modelTasks.keys { modelMessages[backend] = nil }
+        modelTasks.removeAll()
+        updateModelControls()
+    }
+
+    private func selectionChanged() {
+        updateModelControls()
+        refreshConfirmation()
+        regenerationMessage = nil
+        updateDraft()
+        resizeScrollableBody()
+    }
+
+    func applyApprovedSelection(_ state: RewriteSelectionState) {
+        selectionState = state
+        selectionChanged()
+    }
+
+    private func confirmation(submission: RewriteSubmission, targetName: String?, isRegeneration: Bool) -> NSView {
         let target = label(
             targetName.map { "対象アプリ　\($0)" } ?? "対象　サービスを開いたアプリの選択範囲",
             font: .systemFont(ofSize: 14, weight: .semibold)
         )
         target.lineBreakMode = .byTruncatingTail
-        let scope = targetName == nil ? "選択した文章" : "対象の入力欄の全文"
-        let hasTerms = !request.terms.isEmpty
-        let input = hasTerms ? "\(scope)と、Clipyの用語名・定義（\(request.glossaryScope)）" : scope
-        let details: String
-        switch backend {
-        case .apple:
-            details = "\(input)をこのMacで処理します。外部には送信しません。"
-        case .gemini:
-            details = "\(input)を専用キーで\(backend.submissionName)に送信します。利用枠を消費し、料金が発生する場合があります。"
-        case .codex, .claude:
-            details = "\(input)を\(backend.submissionName)に送信します。アカウントの利用枠を消費する場合があります。"
-        }
-        let localLimit = backend.isOnDevice && hasTerms
-            ? "用語集から関連候補を絞り、端末内モデルには原文と最大1件の定義を渡します。"
-            : ""
-        let emptyTerms = backend.isOnDevice ? "用語は使用しません。" : "用語は送信されません。"
-        let copy = wrapping(details + (hasTerms ? localLimit : emptyTerms), width: bodyWidth)
+        scope = isRegeneration ? "編集した原文" : (targetName == nil ? "選択した文章" : "対象の入力欄の全文")
+        let request = submission.request
+        confirmationRequest = request
+        let controls = selectionControls()
+        let copy = wrapping("", width: bodyWidth)
+        copy.lineBreakMode = .byCharWrapping
+        scopeLabel = copy
         let height = editorHeight(for: [request.original], width: bodyWidth, minimum: 120, maximum: 245)
         let (field, source) = editor(request.original, width: bodyWidth, height: height, editable: false)
         originEditor = source
-        var content: [NSView] = [target, copy]
-        if hasTerms {
-            confirmationPreview = (source, NSAttributedString(attributedString: source.attributedString()), request)
-            let toggle = NSButton(title: backend.isOnDevice ? "使用する用語を確認する" : "送信する用語を確認する", target: self, action: #selector(toggleConfirmationTerms(_:)))
-            toggle.identifier = NSUserInterfaceItemIdentifier(backend.rawValue)
-            toggle.keyEquivalent = ""
-            toggle.bezelStyle = .rounded
-            let note = wrapping("すべての有効フォルダから「用語名：説明」の形式の定型文を抽出します。依頼と無関係な定型文も含まれる場合があります。",
-                                width: bodyWidth, font: .systemFont(ofSize: 13), color: .secondaryLabelColor)
-            content += [horizontal([toggle, NSView()], spacing: 0), note]
-        }
+        confirmationPreview = (source, NSAttributedString(attributedString: source.attributedString()))
+        let toggle = NSButton(title: "", target: self, action: #selector(toggleConfirmationTerms(_:)))
+        toggle.keyEquivalent = ""
+        toggle.bezelStyle = .rounded
+        confirmationToggle = toggle
         let note = wrapping("書き換え案を確定するまで、元の入力欄は変わりません。", width: bodyWidth, color: .secondaryLabelColor)
-        return vertical(content + [field, note], spacing: 10)
+        refreshConfirmation()
+        return vertical([target, controls, copy, horizontal([toggle, NSView()], spacing: 0), field, note], spacing: 10)
+    }
+
+    private func refreshConfirmation() {
+        guard let confirmationRequest else { return }
+        let submission = RewriteSubmission(request: confirmationRequest, selection: selection)
+        let backend = submission.selection.backend
+        previewTerms = submission.previewTerms
+        let details: String
+        if backend.isOnDevice {
+            let terms = previewTerms.isEmpty ? "用語は使用しません。" : "関連する用語の定義を最大1件使います。"
+            details = "\(scope)をこのMacで処理します。外部には送信しません。\(terms)"
+        } else {
+            let input = previewTerms.isEmpty ? scope
+                : "\(scope)とClipyの用語名・定義（\(submission.request.glossaryScope)）"
+            let destination = backend == .gemini ? "Googleの" + selection.displayName : selection.displayName
+            let key = backend == .gemini ? "専用キーで" : ""
+            details = "\(input)を\(key)\(destination)に送信します。利用枠を消費する場合があります。"
+                + (backend == .gemini ? "料金が発生する場合があります。" : "")
+                + (previewTerms.isEmpty ? "" : "依頼と無関係な用語が含まれる場合があります。")
+        }
+        scopeLabel?.stringValue = details
+        primary?.title = backend.isOnDevice ? "端末内で書き換える" : "送信して書き換える"
+        primary?.isEnabled = !hasPendingModel
+        confirmationToggle?.isEnabled = !previewTerms.isEmpty
+        if previewTerms.isEmpty { showingConfirmationTerms = false }
+        showConfirmationPreview()
+    }
+
+    private func resizeScrollableBody() {
+        var view = selectionContainer
+        while let parent = view?.superview, !(parent is RewriteDocumentView) { view = parent }
+        if let body = view, let document = body.superview as? RewriteDocumentView {
+            body.layoutSubtreeIfNeeded()
+            let height = ceil(max(1, body.fittingSize.height))
+            body.setFrameSize(NSSize(width: bodyWidth, height: height))
+            document.setFrameSize(NSSize(width: bodyWidth, height: height + 4))
+        }
     }
 
     @objc private func toggleConfirmationTerms(_ button: NSButton) {
-        guard let preview = confirmationPreview else { return }
         showingConfirmationTerms.toggle()
-        let text = showingConfirmationTerms ? confirmationTermText(for: preview.request) : preview.original
+        showConfirmationPreview()
+    }
+
+    private func showConfirmationPreview() {
+        guard let preview = confirmationPreview else { return }
+        let text = showingConfirmationTerms ? confirmationTermText(previewTerms) : preview.original
         preview.editor.textStorage?.setAttributedString(text)
-        let local = button.identifier?.rawValue == RewriteBackend.apple.rawValue
+        let local = selection.backend.isOnDevice
         preview.editor.setAccessibilityLabel(showingConfirmationTerms ? (local ? "使用する用語と定義" : "送信する用語と定義") : "原文")
-        button.title = showingConfirmationTerms ? "原文に戻る" : (local ? "使用する用語を確認する" : "送信する用語を確認する")
+        confirmationToggle?.title = showingConfirmationTerms ? "原文に戻る" : (local ? "使用する用語を確認する" : "送信する用語を確認する")
         preview.editor.setSelectedRange(NSRange(location: 0, length: 0))
         preview.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
         if let scroll = preview.editor.enclosingScrollView {
@@ -314,14 +611,14 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         }
     }
 
-    private func confirmationTermText(for request: RewriteRequest) -> NSAttributedString {
+    private func confirmationTermText(_ terms: [GlossaryTerm]) -> NSAttributedString {
         let text = NSMutableAttributedString()
         let nameStyle = NSMutableParagraphStyle()
         nameStyle.paragraphSpacing = 3
         let definitionStyle = NSMutableParagraphStyle()
         definitionStyle.lineSpacing = 4
         definitionStyle.paragraphSpacing = 13
-        for (index, term) in request.confirmationTerms.enumerated() {
+        for (index, term) in terms.enumerated() {
             text.append(NSAttributedString(string: "\(index + 1). \(term.name)\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor,
                 .paragraphStyle: nameStyle
@@ -343,24 +640,28 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         return vertical([horizontal([spinner, copy], spacing: 12)], spacing: 10)
     }
 
-    private func comparison(original: String, result: RewriteResult) -> NSView {
-        self.original = original
+    private func comparison(submission: RewriteSubmission, result: RewriteResult) -> NSView {
+        let original = submission.request.original
+        generated = submission
+        let controls = selectionControls()
         supplement = result.supplement
         let columnWidth = (bodyWidth - 14) / 2
         let editorHeight = editorHeight(for: [original, result.rewrite], width: columnWidth, minimum: 175, maximum: 345)
-        let (sourceView, source) = editor(original, width: columnWidth, height: editorHeight, editable: false)
+        let (sourceView, source) = editor(original, width: columnWidth, height: editorHeight, editable: true)
         originEditor = source
+        source.delegate = self
+        source.setAccessibilityLabel("原文")
         let (draftView, draft) = editor(result.rewrite, width: columnWidth, height: editorHeight, editable: true)
         self.draft = draft
         firstResponder = draft
         draft.delegate = self
         draft.textStorage?.delegate = self
 
-        func column(_ title: String, text: String, editor: NSView, editable: Bool) -> NSView {
+        func column(_ title: String, text: String, editor: NSView, isSource: Bool) -> NSView {
             let title = label(title, font: .systemFont(ofSize: 14, weight: .semibold))
-            let badge = label(editable ? "編集可" : "読取専用", font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
+            let badge = label("編集可", font: .systemFont(ofSize: 11), color: .secondaryLabelColor)
             let count = label("\(text.count)字", font: .monospacedDigitSystemFont(ofSize: 12, weight: .regular), color: .secondaryLabelColor)
-            if editable { draftCount = count }
+            if isSource { sourceCount = count } else { draftCount = count }
             let spacer = NSView()
             spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
             let heading = horizontal([title, badge, spacer, count], spacing: 6)
@@ -371,12 +672,23 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
         }
 
         let columns = horizontal([
-            column("原文", text: original, editor: sourceView, editable: false),
-            column("書き換え案", text: result.rewrite, editor: draftView, editable: true)
+            column("原文", text: original, editor: sourceView, isSource: true),
+            column("書き換え案", text: result.rewrite, editor: draftView, isSource: false)
         ], spacing: 14)
         let warning = wrapping("", width: bodyWidth, color: .secondaryLabelColor)
         self.warning = warning
-        var views: [NSView] = [columns]
+        let regenerate = primaryButton("再生成")
+        regenerate.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+        regenerate.imagePosition = .imageLeading
+        self.regenerate = regenerate
+        let generatedLabel = wrapping("この案の生成設定　\(submission.selection.displayName)", width: bodyWidth,
+                                      font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+        generatedLabel.lineBreakMode = .byCharWrapping
+        let destination = label("", font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
+        destination.lineBreakMode = .byTruncatingTail
+        destination.widthAnchor.constraint(lessThanOrEqualToConstant: bodyWidth - 110).isActive = true
+        regenerationDestination = destination
+        var views: [NSView] = [controls, generatedLabel, columns, destination]
         if let supplement { views.append(supplementCard(supplement)) }
         updateDraft()
         return vertical(views, spacing: 11)
@@ -496,20 +808,27 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
     }
 
     func textDidChange(_ notification: Notification) {
+        regenerationMessage = nil
         updateDraft()
     }
 
     private func updateDraft() {
-        guard let draft, let original else { return }
+        guard let draft, let assessment = reviewAssessment, let source = originEditor?.string else { return }
         let text = draft.string
-        let result = try? RewriteResult(original: original, rewrite: text)
-        primary?.isEnabled = result != nil
+        primary?.isEnabled = confirmedDraft != nil
+        regenerate?.isEnabled = assessment.sourceIsValid && !hasMarkedText && !hasPendingModel
+        let regenerateIsPrimary = regenerate?.isEnabled == true && assessment.confirmedDraft == nil
+        regenerate?.bezelColor = regenerateIsPrimary ? .controlAccentColor : nil
+        primary?.bezelColor = regenerateIsPrimary ? nil : .controlAccentColor
+        regenerationDestination?.stringValue = selection.backend.isOnDevice
+            ? "再生成はこのMac内で処理します。"
+            : "再生成前に送信する原文と用語を確認します。"
+        sourceCount?.stringValue = "\(source.count)字"
         draftCount?.stringValue = "\(text.count)字"
-        let changedNumbers = result?.warnings.contains("numeric_tokens_changed") == true
-        warning?.stringValue = changedNumbers
-            ? "数値や時刻に違いがあります。原文と照らし合わせてください。"
-            : "数字・条件・固有名詞を原文と照らし合わせてください。"
-        warning?.textColor = changedNumbers ? .systemOrange : .secondaryLabelColor
+        warning?.stringValue = assessment.notices.isEmpty
+            ? "数字・条件・固有名詞を原文と照らし合わせてください。"
+            : assessment.notices.joined(separator: "\n")
+        warning?.textColor = assessment.notices.isEmpty ? .secondaryLabelColor : .systemOrange
         if let supplement, let toggle = supplementButton {
             supplementEdit.validateAppliedText(using: supplement, in: text)
             let change = supplementEdit.change(using: supplement, in: text)
@@ -529,7 +848,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, @preconcurrency NSTextSt
                 toggle.title = "補足を戻す"
                 highlight = nil
             }
-            toggle.isEnabled = change != nil
+            toggle.isEnabled = assessment.current && !hasMarkedText && change != nil
             updateQuoteHighlight(highlight, in: draft)
         }
     }

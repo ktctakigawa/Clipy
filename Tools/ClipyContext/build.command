@@ -19,7 +19,7 @@ swiftc -swift-version 6 -parse-as-library -O \
     -target "$(uname -m)-apple-macosx26.0" \
     "${source_dir}/Glossary.swift" "${source_dir}/ContextModel.swift" "${source_dir}/SemanticRanker.swift" \
     "${source_dir}/CodexRewrite.swift" "${source_dir}/CodexProcess.swift" "${source_dir}/SupplementDiagnostic.swift" \
-    "${source_dir}/RewriteBackend.swift" "${source_dir}/AppleRewrite.swift" "${source_dir}/ExternalRewrite.swift" \
+    "${source_dir}/RewriteBackend.swift" "${source_dir}/RewriteModel.swift" "${source_dir}/AppleRewrite.swift" "${source_dir}/ExternalRewrite.swift" \
     "${source_dir}/SnippetGlossarySelection.swift" "${source_dir}/SnippetRewriteTest.swift" \
     "${source_dir}/RewriteService.swift" "${source_dir}/RewritePanel.swift" "${source_dir}/RewriteHotKey.swift" "${source_dir}/FocusedRewriteTarget.swift" \
     "${source_dir}/App.swift" "${source_dir}/Main.swift" -o "${binary}"

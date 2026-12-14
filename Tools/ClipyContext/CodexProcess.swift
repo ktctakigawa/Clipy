@@ -475,11 +475,13 @@ enum CodexProcess {
     static let executable = URL(fileURLWithPath: "/opt/homebrew/bin/codex")
     static let outputLimit = 256 * 1024
 
-    static func arguments(schemaPath: String) -> [String] {
+    static func arguments(schemaPath: String, options: CodexRewriteOptions = .standard) -> [String] {
+        let effort = options.effort.map { ["-c", "model_reasoning_effort=\"\($0.rawValue)\""] } ?? []
         let base = [
             "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
-            "--sandbox", "read-only", "--json", "--color", "never", "--model", "gpt-6-luna",
-            "-c", "model_reasoning_effort=\"low\"", "-c", "web_search=\"disabled\"",
+            "--sandbox", "read-only", "--json", "--color", "never", "--model", options.model.rawValue,
+        ] + effort + [
+            "-c", "web_search=\"disabled\"",
             "-c", "project_doc_max_bytes=0", "-c", "approval_policy=\"never\"",
             "-c", "history.persistence=\"none\"", "-c", "model_provider=\"openai\"",
             "-c", "mcp_servers={}"
@@ -492,8 +494,10 @@ enum CodexProcess {
             + ["-c", "features.skip_host_skill_discovery=true", "--output-schema", schemaPath, "-"]
     }
 
-    static func run(input: Data, original: String, deadline: TimeInterval, terms: [GlossaryTerm]) throws -> RewriteResult {
+    static func run(input: Data, original: String, deadline: TimeInterval, terms: [GlossaryTerm],
+                    options: CodexRewriteOptions = .standard) throws -> RewriteResult {
         try checkDeadline(deadline)
+        guard options.model.isSupported(by: .codex) else { throw RewriteError.invalidProvider }
         guard FileManager.default.isExecutableFile(atPath: executable.path),
               let schema = Bundle.main.url(forResource: "RewriteSchema", withExtension: "json") else {
             throw RewriteError.codexUnavailable
@@ -503,7 +507,7 @@ enum CodexProcess {
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
         var pending = Data()
         var events = CodexEvents()
-        try exchange(executable: executable, arguments: arguments(schemaPath: schema.path), environment: environment,
+        try exchange(executable: executable, arguments: arguments(schemaPath: schema.path, options: options), environment: environment,
                      input: input, deadline: deadline, launchError: .codexUnavailable) { bytes in
             pending.append(contentsOf: bytes)
             while let end = pending.firstIndex(of: 0x0A) {
@@ -632,8 +636,8 @@ enum CodexProcess {
 }
 
 enum CodexRewrite {
-    static func generate(_ request: RewriteRequest, deadline: TimeInterval) throws -> RewriteResult {
-        try CodexProcess.run(input: input(request), original: request.original, deadline: deadline, terms: request.terms)
+    static func generate(_ request: RewriteRequest, deadline: TimeInterval, options: CodexRewriteOptions = .standard) throws -> RewriteResult {
+        try CodexProcess.run(input: input(request), original: request.original, deadline: deadline, terms: request.terms, options: options)
     }
 
     static func input(_ request: RewriteRequest) throws -> Data {
