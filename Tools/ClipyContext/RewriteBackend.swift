@@ -44,7 +44,11 @@ enum RewriteBackend: String, CaseIterable, Sendable {
     }
 
     var submissionName: String {
-        self == .gemini ? "GoogleのGemini（gemini-3.5-flash-lite）" : displayName
+        switch self {
+        case .codex: RewriteSelection(backend: self).displayName
+        case .gemini: "GoogleのGemini（gemini-3.5-flash-lite）"
+        default: displayName
+        }
     }
 
     func generate(_ request: RewriteRequest, deadline: TimeInterval) async throws -> RewriteResult {
@@ -92,7 +96,8 @@ struct RewriteSelection: Equatable, Sendable {
     var displayName: String {
         guard let model else { return backend.displayName }
         let specificity = effort.map { " / \($0.rawValue)" } ?? ""
-        return "\(backend.displayName)（\(model.rawValue)\(specificity)）"
+        let speed = backend == .codex ? " / Fast指定" : ""
+        return "\(backend.displayName)（\(model.rawValue)\(specificity)\(speed)）"
     }
 }
 

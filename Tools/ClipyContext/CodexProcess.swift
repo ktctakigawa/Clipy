@@ -504,6 +504,7 @@ enum CodexProcess {
             "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
             "--sandbox", "read-only", "--json", "--color", "never", "--model", options.model.rawValue,
         ] + effort + [
+            "-c", "service_tier=\"fast\"",
             "-c", "web_search=\"disabled\"",
             "-c", "project_doc_max_bytes=0", "-c", "approval_policy=\"never\"",
             "-c", "history.persistence=\"none\"", "-c", "model_provider=\"openai\"",

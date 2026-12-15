@@ -1184,6 +1184,21 @@ struct ContextTests {
         let defaultSelection = RewriteSelection(backend: .codex)
         let standardArguments = CodexProcess.arguments(schemaPath: "/tmp/fixture-schema.json")
         check(defaultSelection.codex == .standard, "Use Luna low by default for interactive Codex")
+        func requestsFast(_ arguments: [String]) -> Bool {
+            let tiers = arguments.indices.filter { arguments[$0].hasPrefix("service_tier=") }
+            guard tiers.count == 1, let index = tiers.first, index > 0 else { return false }
+            return arguments[index - 1] == "-c" && arguments[index] == #"service_tier="fast""#
+        }
+        check(requestsFast(standardArguments) && standardArguments.contains("--ignore-user-config") &&
+              standardArguments.contains("--ephemeral"), "Request Fast in Clipy without loading the user's Codex configuration")
+        let noEffort = CodexProcess.arguments(schemaPath: "/tmp/fixture-schema.json", options: .init(model: .luna, effort: nil))
+        check(requestsFast(noEffort), "Request Fast independently of reasoning effort")
+        check(defaultSelection.displayName.contains("Fast") && RewriteBackend.codex.submissionName.contains("Fast"),
+              "Show the requested Fast mode before sending to Codex")
+        for backend in [RewriteBackend.apple, .claude, .gemini] {
+            check(!RewriteSelection(backend: backend).displayName.contains("Fast") && !backend.submissionName.contains("Fast"),
+                  "Limit Fast to Codex")
+        }
         for model in [RewriteModelID.luna, .astra] {
             for effort in CodexRewriteOptions.Effort.allCases {
                 let options = CodexRewriteOptions(model: model, effort: effort)
