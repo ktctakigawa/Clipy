@@ -61,9 +61,11 @@ struct RewriteRequest: Sendable {
     private struct Payload: Encodable {
         let original: String
         let glossary: [WireTerm]
+        let refinementDraft: String?
     }
 
     let original: String
+    let refinementOriginal: String?
     let terms: [GlossaryTerm]
     let totalTermCount: Int
     private let payload: Data
@@ -83,20 +85,26 @@ struct RewriteRequest: Sendable {
         catch { throw RewriteError.invalidGlossary }
     }
 
-    static func load(_ original: String) throws -> Self {
+    static func load(_ original: String, refinementOriginal: String? = nil) throws -> Self {
         do { try ContextConversion.check(original) }
         catch { throw RewriteError.invalidInput }
-        return try prepare(original: original, terms: loadTerms())
+        return try prepare(original: original, terms: loadTerms(), refinementOriginal: refinementOriginal)
     }
 
-    static func prepare(original: String, terms: [GlossaryTerm]) throws -> Self {
-        do { try ContextConversion.check(original) }
-        catch { throw RewriteError.invalidInput }
+    static func prepare(original: String, terms: [GlossaryTerm], refinementOriginal: String? = nil) throws -> Self {
+        do {
+            try ContextConversion.check(original)
+            if let refinementOriginal { try ContextConversion.check(refinementOriginal) }
+        } catch { throw RewriteError.invalidInput }
+        func makePayload(_ glossary: [WireTerm]) -> Payload {
+            Payload(original: refinementOriginal ?? original, glossary: glossary,
+                    refinementDraft: refinementOriginal == nil ? nil : original)
+        }
         guard terms.allSatisfy(fitsSingleTerm) else { throw RewriteError.glossaryTooLarge }
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let envelope = try encoder.encode(Payload(original: original, glossary: [])).count
+        let envelope = try encoder.encode(makePayload([])).count
         var fullSize = envelope
         if terms.count <= maxTerms {
             for (index, term) in terms.enumerated() {
@@ -104,9 +112,9 @@ struct RewriteRequest: Sendable {
                 if fullSize > maxPayloadBytes { break }
             }
             if fullSize <= maxPayloadBytes {
-                let payload = try encoder.encode(Payload(original: original, glossary: terms.map(WireTerm.init)))
+                let payload = try encoder.encode(makePayload(terms.map(WireTerm.init)))
                 guard payload.count <= maxPayloadBytes else { throw RewriteError.glossaryTooLarge }
-                return Self(original: original, terms: terms, totalTermCount: terms.count, payload: payload)
+                return Self(original: original, refinementOriginal: refinementOriginal, terms: terms, totalTermCount: terms.count, payload: payload)
             }
         }
 
@@ -121,9 +129,9 @@ struct RewriteRequest: Sendable {
             used += cost
         }
 
-        let payload = try encoder.encode(Payload(original: original, glossary: selected.map(WireTerm.init)))
+        let payload = try encoder.encode(makePayload(selected.map(WireTerm.init)))
         guard payload.count <= maxPayloadBytes else { throw RewriteError.glossaryTooLarge }
-        return Self(original: original, terms: selected, totalTermCount: terms.count, payload: payload)
+        return Self(original: original, refinementOriginal: refinementOriginal, terms: selected, totalTermCount: terms.count, payload: payload)
     }
 
     func encoded() throws -> Data { payload }
@@ -232,25 +240,141 @@ struct RewriteSupplement: Codable, Equatable, Sendable {
     }
 }
 
+struct RewriteScope: Codable, Equatable, Sendable {
+    let focus: String
+    let success: String
+    private let confirmationName: String?
+
+    init(focus: String, success: String, terms: [GlossaryTerm] = []) {
+        self.focus = focus
+        self.success = success
+        // Pick by the saved meaning, never by a bundled name or the text of a contrasting definition.
+        let matches = terms.filter {
+            $0.meaning.contains(/修正前|再現手順/) && $0.meaning.contains(/手順/) &&
+                $0.meaning.contains(/解消|直った/) && $0.meaning.contains(/確認|確かめ/) &&
+                $0.name.wholeMatch(of: /[\p{L}][\p{L} \-]{0,59}/) != nil && !Self.requestsChange($0.name)
+        }
+        confirmationName = matches.count == 1 ? matches[0].name : nil
+    }
+
+    static func localReport(_ original: String, terms: [GlossaryTerm]) -> Self? {
+        let report = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = report.wholeMatch(of: /([^。！？!?、，,「」\n]{1,100})(できなくなりました|できません|されなくなりました|されません)。?/),
+              match.1.contains(/表示|起動|読み込|接続|入力|保存|反応|実行|開く|再生|操作/),
+              !match.1.contains(/ない|なし|まで|だけ|のみ|ように|ほしく|なくて|以外|期待|わざと|あえて|仕様|エラー画面/) else { return nil }
+        let ending = match.2.hasPrefix("でき") ? "できること" : "されること"
+        return Self(focus: "同じ操作をしたときに正常時と最初に差が出る箇所",
+                    success: String(match.1) + ending, terms: terms)
+    }
+
+    // Only observation targets come from the provider. The user chooses which
+    // request to append, including the limit on what may be changed.
+    static let noChange = "変更は行わないでください。"
+    static let conditionalFix = "原因を特定できた場合に限り修正し、"
+    private var investigation: String {
+        "現象を再現し、\(focus)を手がかりに原因を切り分けてください。"
+    }
+    var investigate: String {
+        "\(investigation)調査結果を根拠とともに報告し、未確認の点を明記してください。\(Self.noChange)"
+    }
+    var fix: String {
+        let verification = confirmationName.map { "\($0)（修正前と同じ手順での検証）で" } ?? "修正前と同じ手順で"
+        return "\(investigation)\(Self.conditionalFix)\(verification)\(success)を確認してください。原因、修正内容、検証結果を報告してください。原因を特定できなければ、試した条件と未確認の点を報告してください。"
+    }
+
+    enum Choice: Sendable {
+        case investigate, fix
+
+        init?(draft: String) {
+            if draft.contains(RewriteScope.noChange) { self = .investigate }
+            else if draft.contains(RewriteScope.conditionalFix) { self = .fix }
+            else { return nil }
+        }
+
+        func accepts(_ text: String) -> Bool {
+            switch self {
+            case .investigate:
+                let body = text.replacing(RewriteScope.noChange, with: "")
+                return text.contains(RewriteScope.noChange) && !RewriteScope.requestsChange(body)
+                    && body.contains(/原因|調査|切り分け|調べ/)
+            case .fix:
+                guard let limit = text.range(of: RewriteScope.conditionalFix),
+                      !RewriteScope.requestsChange(String(text[..<limit.lowerBound])),
+                      !RewriteScope.requestsChange(String(text[limit.upperBound...])) else { return false }
+                return text[limit.upperBound...].contains(/同じ|同一/) &&
+                    text[limit.upperBound...].contains(/確認|検証|テスト/)
+            }
+        }
+    }
+
+    private static func requestsChange(_ text: String) -> Bool {
+        text.contains(/(?:修正|変更|追加|更新|置換|適用|実装|改修|修復|停止|再起動|初期化|コマンドを実行)(?:を(?:行|実施|お願)|し(?!ました|た|ていた|ています|ている)|す|せ|でき)|書き換え|置き換え|直して|直す|戻し|戻す|消して|削除|デプロイ|送信/)
+    }
+
+    fileprivate func validated(original: String, rewrite: String) -> Self? {
+        let resolvedScope = /[?？]|ください|下さい|お願い|欲しい|ほしい|できますか|でしょうか|どうすれば|調べて|調べる|調査|切り分け|確認して|修正|対応して|直して|変更しない|実装|不要|禁止/
+        let externalEffects = /外部|本番|公開|送信|送付|デプロイ|配信|削除|消去|消し|支払|決済|購入|プッシュ|(?i:push|deploy)|権限|無効化/
+        guard !original.contains(resolvedScope), !rewrite.contains(resolvedScope),
+              !original.contains(externalEffects), !rewrite.contains(externalEffects),
+              !Self.requestsChange(original), !Self.requestsChange(rewrite),
+              RewriteResult.numbers(in: original) == RewriteResult.numbers(in: rewrite) else {
+            SupplementDiagnostic.report?(.restricted)
+            return nil
+        }
+
+        func usable(_ phrase: String) -> Bool {
+            !phrase.isEmpty && phrase.count <= 160 &&
+                phrase == phrase.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                !phrase.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) &&
+                !phrase.contains(/https?:\/\/|~~~|[\x60<>。！？!?]|ください|下さい|お願い|せよ|すべき|を確認$/) &&
+                !phrase.contains(externalEffects) && !Self.requestsChange(phrase) &&
+                !GlossaryTerm.hasGuidance(phrase) && RewriteResult.numbers(in: phrase).isEmpty
+        }
+        guard focus != success, usable(focus), usable(success), success.hasSuffix("こと"),
+              rewrite.utf8.count + max(investigate.utf8.count, fix.utf8.count) + 2 <= 24_000 else {
+            SupplementDiagnostic.report?(.invalidPhrase)
+            return nil
+        }
+        return self
+    }
+}
+
 struct RewriteResult: Codable, Sendable {
     let rewrite: String
     let warnings: [String]
     let supplement: RewriteSupplement?
+    let scope: RewriteScope?
 
-    init(original: String, rewrite: String, supplement: RewriteSupplement? = nil) throws {
+    init(original: String, rewrite: String, supplement: RewriteSupplement? = nil, scope: RewriteScope? = nil) throws {
         guard rewrite.utf8.count <= 24_000,
               !rewrite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw RewriteError.invalidResponse
         }
         let validSupplement = supplement.flatMap { $0.range(in: rewrite) == nil ? nil : $0 }
-        guard Self.isApplicable(rewrite, to: original) || validSupplement != nil else {
+        let validScope = scope.flatMap { $0.validated(original: original, rewrite: rewrite) }
+        guard Self.isApplicable(rewrite, to: original) || validSupplement != nil || validScope != nil else {
             throw RewriteError.emptyOrUnchanged
         }
         let before = Self.numbers(in: original)
         let after = Self.numbers(in: rewrite)
         self.rewrite = rewrite
         self.warnings = before == after ? [] : ["numeric_tokens_changed"]
-        self.supplement = validSupplement
+        self.supplement = validScope == nil ? validSupplement : nil
+        self.scope = validScope
+    }
+
+    func respectingScope(of request: RewriteRequest) throws -> Self {
+        guard request.refinementOriginal != nil, let choice = RewriteScope.Choice(draft: request.original) else { return self }
+        guard scope == nil, choice.accepts(rewrite) else {
+            SupplementDiagnostic.report?(.restricted)
+            throw RewriteError.invalidResponse
+        }
+        if let supplement, let range = supplement.range(in: rewrite),
+           !choice.accepts(rewrite.replacingCharacters(in: range, with: supplement.replacement)) {
+            SupplementDiagnostic.report?(.restricted)
+            return try Self(original: request.original, rewrite: rewrite)
+        }
+        return self
     }
 
     static func isApplicable(_ draft: String, to original: String) -> Bool {

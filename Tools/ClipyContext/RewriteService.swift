@@ -1,6 +1,33 @@
 import AppKit
+import CoreFoundation
 import Foundation
 import Synchronization
+
+struct CodexUsage: Sendable, Equatable {
+    @TaskLocal static var report: (@Sendable (CodexUsage) -> Void)?
+
+    let inputTokens: Int
+    let cachedInputTokens: Int
+    let outputTokens: Int
+    let reasoningOutputTokens: Int?
+
+    static func parse(_ value: Any?) -> Self? {
+        guard let fields = value as? [String: Any] else { return nil }
+        func count(_ value: Any?) -> Int? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let count = Int(number.stringValue), count >= 0 else { return nil }
+            return count
+        }
+
+        guard let input = count(fields["input_tokens"]),
+              let cached = count(fields["cached_input_tokens"]), cached <= input,
+              let output = count(fields["output_tokens"]) else { return nil }
+        let reasoningValue = fields["reasoning_output_tokens"]
+        let reasoning = count(reasoningValue)
+        guard reasoningValue == nil || reasoningValue is NSNull || reasoning != nil else { return nil }
+        return Self(inputTokens: input, cachedInputTokens: cached, outputTokens: output, reasoningOutputTokens: reasoning)
+    }
+}
 
 struct RewriteDiagnosis: Sendable {
     enum Outcome: Equatable {
@@ -24,7 +51,7 @@ struct RewriteDiagnosis: Sendable {
             case .timedOut: "書き換えが時間内に完了しませんでした"
             case .failed: "書き換えに失敗しました"
             case .invalidResponse: "書き換え結果の検査を通過しませんでした"
-            case .unchanged: "原文と同じで、適用できる補足もありませんでした"
+            case .unchanged: "送信した文章からの変更や新しい補足はありませんでした"
             case .review(true): "確認画面に補足を表示しました"
             case .review(false): "確認画面に補足はありませんでした"
             }
@@ -34,32 +61,73 @@ struct RewriteDiagnosis: Sendable {
     let backend: RewriteBackend?
     let outcome: Outcome
     let reasons: [SupplementDiagnostic]
+    let model: RewriteModelID?
+    let effort: RewriteEffort?
+    let usage: CodexUsage?
+    let elapsed: TimeInterval?
     let date = Date()
 
     var details: String {
         let heading = "\(backend?.displayName ?? "未選択")　\(date.formatted(date: .abbreviated, time: .standard))"
         let steps = reasons.map { "・" + $0.message }.joined(separator: "\n")
-        return [heading, steps, "記録は直近の1回分です。アプリを終了すると消えます。"]
+        return [heading, generationDetails, steps, "記録は直近の1回分です。アプリを終了すると消えます。"]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    private var generationDetails: String {
+        let settings = [model?.rawValue, effort?.rawValue].compactMap { $0 }.joined(separator: " / ")
+        var lines = settings.isEmpty ? [] : [settings]
+        if let elapsed { lines.append("生成時間 \(elapsed.formatted(.number.precision(.fractionLength(1))))秒") }
+        if let usage {
+            let percentage = usage.inputTokens > 0
+                ? "（\(String(format: "%.1f", Double(usage.cachedInputTokens) / Double(usage.inputTokens) * 100))%）" : ""
+            lines.append("入力 \(usage.inputTokens)、キャッシュ再利用 \(usage.cachedInputTokens)\(percentage)、出力 \(usage.outputTokens) トークン")
+            if let reasoning = usage.reasoningOutputTokens { lines.append("推論 \(reasoning) トークン") }
+        } else if backend == .codex, elapsed != nil {
+            lines.append("トークン数は未取得です。")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
 // A cancelled provider can outlive its panel. Only the main actor publishes a
 // snapshot, and late reports cannot change it or reach a later invocation.
 final class RewriteTrace: Sendable {
-    private let reasons = Mutex<[SupplementDiagnostic]?>([])
+    private struct Recording {
+        var reasons: [SupplementDiagnostic] = []
+        var usage: CodexUsage?
+        var startedAt: TimeInterval?
+    }
+
+    private let recording = Mutex<Recording?>(Recording())
 
     func record(_ reason: SupplementDiagnostic) {
-        reasons.withLock { values in
-            if values?.contains(reason) == false { values?.append(reason) }
+        recording.withLock { current in
+            if current?.reasons.contains(reason) == false { current?.reasons.append(reason) }
         }
     }
 
-    func finish(backend: RewriteBackend?, outcome: RewriteDiagnosis.Outcome) -> RewriteDiagnosis {
-        reasons.withLock { values in
-            defer { values = nil }
-            return RewriteDiagnosis(backend: backend, outcome: outcome, reasons: values ?? [])
+    func startGeneration() {
+        recording.withLock { current in
+            if current?.startedAt == nil { current?.startedAt = ProcessInfo.processInfo.systemUptime }
         }
+    }
+
+    func recordUsage(_ usage: CodexUsage) {
+        recording.withLock { $0?.usage = usage }
+    }
+
+    func finish(backend: RewriteBackend?, outcome: RewriteDiagnosis.Outcome, selection: RewriteSelection? = nil) -> RewriteDiagnosis {
+        let snapshot = recording.withLock { current in
+            defer { current = nil }
+            return current
+        }
+        let knownModel = selection.flatMap { selection in
+            RewriteModel.fallback(for: selection.backend).first { $0.id == selection.model }?.id
+        }
+        let elapsed = snapshot?.startedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+        return RewriteDiagnosis(backend: backend, outcome: outcome, reasons: snapshot?.reasons ?? [],
+                                model: knownModel, effort: selection?.effort, usage: snapshot?.usage, elapsed: elapsed)
     }
 }
 
@@ -165,13 +233,25 @@ extension ClipyContextService {
                       RewriteResult.isApplicable(draft, to: original) else { continue }
                 return draft
             }
-            guard response == .alertThirdButtonReturn else { return nil }
+            let refining = response.rawValue == NSApplication.ModalResponse.alertFirstButtonReturn.rawValue + 3
+            guard refining || response == .alertThirdButtonReturn else { return nil }
             guard let source = panel.regenerationSource else { continue }
+            let input: String
+            let settings: RewriteSelectionState
+            if refining {
+                guard let draft = panel.refinementSource, let high = panel.selectionState.forRefinement else { continue }
+                input = draft
+                settings = high
+            } else {
+                input = source
+                settings = panel.selectionState
+            }
             do {
                 if let updated = try attemptRewrite(
-                    original: source, selectionState: panel.selectionState, targetName: targetName,
+                    original: input, selectionState: settings, targetName: targetName,
                     deadline: reviewDeadline, focus: focus, isRegeneration: true,
-                    onApproval: panel.applyApprovedSelection
+                    refinementOriginal: refining ? source : nil,
+                    onApproval: { if !refining { panel.applyApprovedSelection($0) } }
                 ) {
                     panel = RewritePanel(
                         stage: .review(submission: updated.submission, result: updated.result, replacementOriginal: original,
@@ -179,12 +259,18 @@ extension ClipyContextService {
                         deadline: reviewDeadline, selectionState: updated.selectionState
                     )
                 } else {
-                    panel.showRegenerationMessage("再生成を取り消しました。")
+                    panel.showRegenerationMessage(refining ? "さらに改善を取り消しました。" : "再生成を取り消しました。")
                 }
             } catch {
                 try focus?.validate()
                 let failure = error as? RewriteError ?? .providerFailure
-                panel.showRegenerationMessage(failure.errorDescription)
+                if refining && failure == .emptyOrUnchanged {
+                    panel.showRegenerationMessage(panel.confirmedDraft == nil
+                        ? "追加の変更はありません。現在の案を編集できます。"
+                        : "追加の変更はありません。現在の案をそのまま使えます。")
+                } else {
+                    panel.showRegenerationMessage(failure.errorDescription)
+                }
             }
         }
         throw RewriteError.reviewTimedOut
@@ -197,14 +283,15 @@ extension ClipyContextService {
         deadline: TimeInterval,
         focus: RewriteDialogFocus?,
         isRegeneration: Bool,
+        refinementOriginal: String? = nil,
         onApproval: ((RewriteSelectionState) -> Void)? = nil
     ) throws -> (submission: RewriteSubmission, result: RewriteResult, selectionState: RewriteSelectionState)? {
         var attempted = selectionState.selection
         let trace = RewriteTrace()
         var outcome = RewriteDiagnosis.Outcome.notStarted
-        defer { lastRewriteDiagnosis = trace.finish(backend: attempted.backend, outcome: outcome) }
+        defer { lastRewriteDiagnosis = trace.finish(backend: attempted.backend, outcome: outcome, selection: attempted) }
 
-        let request = try RewriteRequest.load(original)
+        let request = try RewriteRequest.load(original, refinementOriginal: refinementOriginal)
         try focus?.validate()
         let confirmationDeadline = min(deadline, ProcessInfo.processInfo.systemUptime + RewriteTiming.confirmation)
         let confirmation = RewritePanel(
@@ -230,7 +317,7 @@ extension ClipyContextService {
                 return nil
             }
             try focus?.validate()
-            outcome = .review(hasSupplement: result.supplement != nil)
+            outcome = .review(hasSupplement: result.supplement != nil || result.scope != nil)
             return (submission, result, approvedState)
         } catch {
             outcome = .generationFailure(error)
@@ -243,10 +330,13 @@ extension ClipyContextService {
         guard ProcessInfo.processInfo.systemUptime < deadline else { throw RewriteError.timedOut }
         let state = Mutex<Result<RewriteResult, any Error>?>(nil)
         let operation = rewriteOperation
+        trace.startGeneration()
         let task = Task.detached(priority: .userInitiated) {
             do {
-                let result = try await SupplementDiagnostic.$report.withValue(trace.record) {
-                    try await operation(submission, deadline)
+                let result = try await CodexUsage.$report.withValue(trace.recordUsage) {
+                    try await SupplementDiagnostic.$report.withValue(trace.record) {
+                        try await operation(submission, deadline)
+                    }
                 }
                 state.withLock { $0 = .success(result) }
             } catch {

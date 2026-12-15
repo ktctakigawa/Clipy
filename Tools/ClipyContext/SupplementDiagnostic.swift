@@ -2,6 +2,7 @@ enum SupplementDiagnostic: CaseIterable, Sendable, Equatable {
     @TaskLocal static var report: (@Sendable (SupplementDiagnostic) -> Void)?
 
     case noProposal
+    case localScope
     case quoteMismatch
     case unsafeNumber
     case definitionMismatch
@@ -25,6 +26,7 @@ enum SupplementDiagnostic: CaseIterable, Sendable, Equatable {
     var message: String {
         switch self {
         case .noProposal: "モデルは補足を返しませんでした。"
+        case .localScope: "Clipyが症状の記述から作業範囲の選択肢を端末内で作成しました。"
         case .quoteMismatch: "Clipyが補足の引用箇所を確認できませんでした。"
         case .unsafeNumber: "Clipyが数値や序数のある補足を除外しました。"
         case .definitionMismatch: "Clipyが登録定義と一致しない補足を除外しました。"

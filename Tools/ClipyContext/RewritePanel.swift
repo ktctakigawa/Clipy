@@ -87,7 +87,9 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
     private var generated: RewriteSubmission?
     private var replacementOriginal: String?
     private var confirmationRequest: RewriteRequest?
+    private var refinementConfirmation: RewriteSubmission?
     private var regenerate: NSButton?
+    private var refine: NSButton?
     private var regenerationMessage: String?
     private var scopeLabel: NSTextField?
     private var regenerationDestination: NSTextField?
@@ -113,6 +115,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
     var selection: RewriteSelection { selectionState.selection }
     private var originEditor: NSTextView?
     private var confirmationPreview: (editor: NSTextView, original: NSAttributedString)?
+    private var refinementPreviewTitle: NSTextField?
     private var showingConfirmationTerms = false
     private var draft: NSTextView?
     private var sourceCount: NSTextField?
@@ -121,6 +124,9 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
     private var supplement: RewriteSupplement?
     private var supplementButton: NSButton?
     private var supplementTitle: NSTextField?
+    private var rewriteScope: RewriteScope?
+    private var scopeButtons: [NSButton] = []
+    private var scopeStatus: NSTextField?
     private let quoteColor = NSColor.systemOrange.withAlphaComponent(0.14)
     private var supplementEdit = RewriteSupplementEdit()
     private var editingSupplement = false
@@ -143,6 +149,13 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         return source
     }
 
+    var refinementSource: String? {
+        guard generated?.canRefine == true, selectionState.forRefinement != nil, reviewAssessment?.current == true,
+              !hasPendingModel, !hasMarkedText, let text = draft?.string,
+              (try? ContextConversion.check(text)) != nil else { return nil }
+        return text
+    }
+
     private var modelInput: String { customModel.currentEditor()?.string ?? customModel.stringValue }
 
     private var hasPendingModel: Bool {
@@ -150,7 +163,9 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
     }
 
     var confirmedSubmission: RewriteSubmission? {
-        guard !hasPendingModel, let confirmationRequest else { return nil }
+        guard !hasPendingModel else { return nil }
+        if let refinementConfirmation { return refinementConfirmation }
+        guard let confirmationRequest else { return nil }
         return RewriteSubmission(request: confirmationRequest, selection: selection)
     }
 
@@ -171,7 +186,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         case .confirmation: ideal = NSSize(width: 650, height: 585)
         case .generation: ideal = NSSize(width: 485, height: 245)
         case let .review(submission, result, _, _):
-            let longDraft = max(submission.request.original.count, result.rewrite.count) > 440
+            let longDraft = max(submission.reviewOriginal.count, result.rewrite.count) > 440
             ideal = NSSize(width: longDraft ? 960 : 860, height: 720)
         }
         let width = min(ideal.width, max(320, visible.width - 56))
@@ -198,13 +213,19 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
 
         switch stage {
         case let .confirmation(submission, targetName, isRegeneration, rememberedCodex):
-            title = "書き換え内容を確認"
-            subtitle = isRegeneration ? "編集した原文で再生成します"
-                : (targetName == nil ? "選択した文章を書き換えます" : "現在の入力欄の全文を書き換えます")
+            title = submission.isRefinement ? "さらに改善する内容を確認" : "書き換え内容を確認"
+            if submission.isRefinement {
+                subtitle = "新しい会話で現在の書き換え案を改善します"
+            } else {
+                subtitle = isRegeneration ? "編集した原文で再生成します"
+                    : (targetName == nil ? "選択した文章を書き換えます" : "現在の入力欄の全文を書き換えます")
+            }
             symbol = "text.page"
             primary = primaryButton("")
             selectionState = transferredState ?? RewriteSelectionState(selection: submission.selection, rememberedCodex: rememberedCodex)
-            body = confirmation(submission: submission, targetName: targetName, isRegeneration: isRegeneration)
+            body = submission.isRefinement
+                ? confirmRefinement(submission)
+                : confirmation(submission: submission, targetName: targetName, isRegeneration: isRegeneration)
         case let .generation(selection):
             title = "書き換えています"
             subtitle = selection.displayName
@@ -215,7 +236,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
             subtitle = "原文を編集して再生成するか、案を編集して置き換えられます"
             symbol = "rectangle.split.2x1"
             primary = primaryButton("置き換える")
-            self.replacementOriginal = replacementOriginal ?? submission.request.original
+            self.replacementOriginal = replacementOriginal ?? submission.reviewOriginal
             selectionState = transferredState ?? RewriteSelectionState(selection: submission.selection, rememberedCodex: rememberedCodex)
             body = comparison(submission: submission, result: result)
         }
@@ -223,6 +244,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         window.title = title
         modalButtons = primary.map { [$0, cancel] } ?? [cancel]
         if let regenerate { modalButtons.append(regenerate) }
+        if let refine { modalButtons.append(refine) }
         install(body: body, header: header(title: title, subtitle: subtitle, symbol: symbol), cancel: cancel)
         update()
     }
@@ -258,10 +280,12 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        var actions: [NSView] = [spacer, cancel]
-        if let regenerate { actions.append(regenerate) }
-        if let primary { actions.append(primary) }
-        let footer = horizontal(actions, spacing: 8)
+        let actions = [cancel, regenerate, refine, primary].compactMap { $0 }
+        let actionsWidth = actions.reduce(CGFloat.zero) { $0 + $1.fittingSize.width }
+            + 8 * CGFloat(actions.count)
+        let footer = actionsWidth <= bodyWidth
+            ? horizontal([spacer] + actions, spacing: 8)
+            : vertical(actions, spacing: 6)
         let divider = NSBox()
         divider.boxType = .separator
         divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
@@ -554,6 +578,43 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         return vertical([target, controls, copy, horizontal([toggle, NSView()], spacing: 0), field, note], spacing: 10)
     }
 
+    private func confirmRefinement(_ submission: RewriteSubmission) -> NSView {
+        refinementConfirmation = submission
+        primary?.title = "送信してさらに改善"
+        previewTerms = submission.previewTerms
+        let terms = previewTerms.isEmpty ? "" : "、Clipyの用語名・定義（\(submission.request.glossaryScope)）"
+        let details = wrapping(
+            "原文と現在の書き換え案\(terms)を\(submission.selection.displayName)に送信します。利用枠を消費する場合があります。",
+            width: bodyWidth
+        )
+        details.lineBreakMode = .byCharWrapping
+        var views: [NSView] = [details]
+        if let original = submission.refinementOriginal {
+            let height = editorHeight(for: [original], width: bodyWidth, minimum: 85, maximum: 145)
+            let (field, source) = editor(original, width: bodyWidth, height: height, editable: false)
+            source.setAccessibilityLabel("送信する原文")
+            views += [label("原文", font: .systemFont(ofSize: 13, weight: .semibold)), field]
+        }
+        let text = submission.request.original
+        let height = editorHeight(for: [text], width: bodyWidth, minimum: 120, maximum: 195)
+        let (field, source) = editor(text, width: bodyWidth, height: height, editable: false)
+        confirmationPreview = (source, NSAttributedString(attributedString: source.attributedString()))
+        let draftLabel = label("書き換え案", font: .systemFont(ofSize: 13, weight: .semibold))
+        refinementPreviewTitle = draftLabel
+        views += [draftLabel, field]
+        if !previewTerms.isEmpty {
+            let toggle = NSButton(title: "", target: self, action: #selector(toggleConfirmationTerms(_:)))
+            toggle.keyEquivalent = ""
+            toggle.bezelStyle = .rounded
+            confirmationToggle = toggle
+            views.append(horizontal([toggle, NSView()], spacing: 0))
+        }
+        showConfirmationPreview()
+        let note = wrapping("改善案を確定するまで、元の入力欄は変わりません。", width: bodyWidth, color: .secondaryLabelColor)
+        views.append(note)
+        return vertical(views, spacing: 10)
+    }
+
     private func refreshConfirmation() {
         guard let confirmationRequest else { return }
         let submission = RewriteSubmission(request: confirmationRequest, selection: selection)
@@ -601,8 +662,10 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         let text = showingConfirmationTerms ? confirmationTermText(previewTerms) : preview.original
         preview.editor.textStorage?.setAttributedString(text)
         let local = selection.backend.isOnDevice
-        preview.editor.setAccessibilityLabel(showingConfirmationTerms ? (local ? "使用する用語と定義" : "送信する用語と定義") : "原文")
-        confirmationToggle?.title = showingConfirmationTerms ? "原文に戻る" : (local ? "使用する用語を確認する" : "送信する用語を確認する")
+        let previewLabel = refinementConfirmation == nil ? "原文" : "書き換え案"
+        refinementPreviewTitle?.stringValue = showingConfirmationTerms ? "Clipyの用語名と定義" : previewLabel
+        preview.editor.setAccessibilityLabel(showingConfirmationTerms ? (local ? "使用する用語と定義" : "送信する用語と定義") : previewLabel)
+        confirmationToggle?.title = showingConfirmationTerms ? "\(previewLabel)に戻る" : (local ? "使用する用語を確認する" : "送信する用語を確認する")
         preview.editor.setSelectedRange(NSRange(location: 0, length: 0))
         preview.editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
         if let scroll = preview.editor.enclosingScrollView {
@@ -641,10 +704,11 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
     }
 
     private func comparison(submission: RewriteSubmission, result: RewriteResult) -> NSView {
-        let original = submission.request.original
+        let original = submission.reviewOriginal
         generated = submission
         let controls = selectionControls()
         supplement = result.supplement
+        rewriteScope = result.scope
         let columnWidth = (bodyWidth - 14) / 2
         let editorHeight = editorHeight(for: [original, result.rewrite], width: columnWidth, minimum: 175, maximum: 345)
         let (sourceView, source) = editor(original, width: columnWidth, height: editorHeight, editable: true)
@@ -681,6 +745,11 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         regenerate.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
         regenerate.imagePosition = .imageLeading
         self.regenerate = regenerate
+        if submission.canRefine {
+            let refine = primaryButton("さらに改善")
+            refine.bezelColor = nil
+            self.refine = refine
+        }
         let generatedLabel = wrapping("この案の生成設定　\(submission.selection.displayName)", width: bodyWidth,
                                       font: .systemFont(ofSize: 12), color: .secondaryLabelColor)
         generatedLabel.lineBreakMode = .byCharWrapping
@@ -690,6 +759,7 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         regenerationDestination = destination
         var views: [NSView] = [controls, generatedLabel, columns, destination]
         if let supplement { views.append(supplementCard(supplement)) }
+        if rewriteScope != nil { views.append(scopeCard()) }
         updateDraft()
         return vertical(views, spacing: 11)
     }
@@ -712,6 +782,33 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         heading.widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
         let card = vertical([heading, reason, replacement], spacing: 7)
         return surface(card, inset: 12, tint: .systemOrange, strength: 0.07)
+    }
+
+    private func scopeCard() -> NSView {
+        let contentWidth = bodyWidth - 24
+        let title = label("作業範囲", font: .systemFont(ofSize: 13, weight: .semibold))
+        let status = wrapping("必要に応じて、作業範囲を案に加えられます。", width: contentWidth, color: .secondaryLabelColor)
+        scopeStatus = status
+        scopeButtons = ["追記を戻す", "調査まで", "修正・検証まで"].enumerated().map { index, name in
+            let button = NSButton(title: name, target: self, action: #selector(selectScope(_:)))
+            button.bezelStyle = .rounded
+            button.tag = index
+            if let rewriteScope, index > 0 { button.toolTip = index == 1 ? rewriteScope.investigate : rewriteScope.fix }
+            return button
+        }
+        let width = scopeButtons.reduce(CGFloat.zero) { $0 + $1.fittingSize.width }
+            + 7 * CGFloat(scopeButtons.count - 1)
+        let actions = width <= contentWidth
+            ? horizontal(scopeButtons, spacing: 7)
+            : vertical(scopeButtons, spacing: 7)
+        return surface(vertical([title, status, actions], spacing: 7), inset: 12, tint: .controlAccentColor, strength: 0.07)
+    }
+
+    @objc private func selectScope(_ sender: NSButton) {
+        guard sender.isEnabled, let draft, let rewriteScope, !hasMarkedText else { return }
+        let choices = [rewriteScope.investigate, rewriteScope.fix]
+        guard let change = supplementEdit.scopeChange(choices, selecting: sender.tag, in: draft.string) else { return }
+        replaceSupplement(change, action: "作業範囲を選択")
     }
 
     private func editorHeight(for texts: [String], width: CGFloat, minimum: CGFloat, maximum: CGFloat) -> CGFloat {
@@ -817,6 +914,14 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
         let text = draft.string
         primary?.isEnabled = confirmedDraft != nil
         regenerate?.isEnabled = assessment.sourceIsValid && !hasMarkedText && !hasPendingModel
+        refine?.isEnabled = refinementSource != nil
+        if selectionState.forRefinement == nil {
+            refine?.toolTip = "推論レベル high に対応するCodexモデルを選んで再生成してください。"
+        } else if (try? ContextConversion.check(text)) == nil {
+            refine?.toolTip = "さらに改善するには、空白以外の文章を3,000文字以内で入力してください。"
+        } else {
+            refine?.toolTip = "原文と現在の案を確認してから、同じモデルの high でさらに改善します。"
+        }
         let regenerateIsPrimary = regenerate?.isEnabled == true && assessment.confirmedDraft == nil
         regenerate?.bezelColor = regenerateIsPrimary ? .controlAccentColor : nil
         primary?.bezelColor = regenerateIsPrimary ? nil : .controlAccentColor
@@ -850,6 +955,23 @@ final class RewritePanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate, @pr
             }
             toggle.isEnabled = assessment.current && !hasMarkedText && change != nil
             updateQuoteHighlight(highlight, in: draft)
+        }
+        if let rewriteScope {
+            let choices = [rewriteScope.investigate, rewriteScope.fix]
+            supplementEdit.validateScope(choices, in: text)
+            let selected = supplementEdit.selectedScope(choices, in: text)
+            for button in scopeButtons {
+                button.isEnabled = assessment.current && !hasMarkedText && !hasPendingModel
+                    && supplementEdit.scopeChange(choices, selecting: button.tag, in: text) != nil
+            }
+            switch selected {
+            case 1: scopeStatus?.stringValue = "調査までの依頼を追記しました。"
+            case 2: scopeStatus?.stringValue = "修正・検証までの依頼を追記しました。"
+            default:
+                scopeStatus?.stringValue = supplementEdit.state == .edited
+                    ? "追記は手動編集済みです。"
+                    : "必要に応じて、作業範囲を案に加えられます。"
+            }
         }
     }
 
@@ -987,6 +1109,39 @@ struct RewriteSupplementEdit {
         case .edited:
             return nil
         }
+    }
+
+    func scopeChange(_ choices: [String], selecting index: Int, in draft: String) -> Change? {
+        guard let selected = selectedScope(choices, in: draft),
+              (0...choices.count).contains(index), index != selected else { return nil }
+        let range: NSRange
+        if case .applied(let active) = state { range = active }
+        else { range = NSRange(location: draft.utf16.count, length: 0) }
+        let removed = selected == 0 ? "" : Self.scopeSuffix(choices[selected - 1])
+        let inserted = index == 0 ? "" : Self.scopeSuffix(choices[index - 1])
+        guard draft.utf8.count - removed.utf8.count + inserted.utf8.count <= 24_000 else { return nil }
+        let next: State = index == 0 ? .offered : .applied(NSRange(location: range.location, length: inserted.utf16.count))
+        return Change(
+            range: range, removed: removed, inserted: inserted, expectedDraft: draft,
+            previousState: state, nextState: next
+        )
+    }
+
+    func selectedScope(_ choices: [String], in draft: String) -> Int? {
+        switch state {
+        case .offered: return 0
+        case .applied(let range):
+            return choices.firstIndex { Self.matches(Self.scopeSuffix($0), in: draft, at: range) }.map { $0 + 1 }
+        case .edited: return nil
+        }
+    }
+
+    mutating func validateScope(_ choices: [String], in draft: String) {
+        if case .applied = state, selectedScope(choices, in: draft) == nil { state = .edited }
+    }
+
+    private static func scopeSuffix(_ choice: String) -> String {
+        "\n\n" + choice
     }
 
     mutating func trackEdit(_ changed: NSRange, delta: Int) {

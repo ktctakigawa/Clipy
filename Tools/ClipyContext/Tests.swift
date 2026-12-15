@@ -65,6 +65,7 @@ struct ContextTests {
         try runProviderChecks()
         try runRewriteSelectionChecks()
         try runRegenerationReviewChecks()
+        try runProposalChecks()
         try runModelCatalogChecks()
         try runAppleChecks()
         await runTraceChecks()
@@ -99,6 +100,24 @@ struct ContextTests {
         let rewrite = "10時までに届けられますか？"
         let body = String(decoding: try event(["specifiedBehavior": NSNull(), "rewrite": rewrite, "supplement": NSNull()]), as: UTF8.self)
         let message = try event(["type": "item.completed", "item": ["type": "agent_message", "text": body]])
+        let measured = RewriteTrace()
+        measured.startGeneration()
+        let usage = ["input_tokens": 200, "cached_input_tokens": 80, "output_tokens": 30, "reasoning_output_tokens": 10]
+        let complete = try event(["type": "turn.completed", "usage": usage])
+        try CodexUsage.$report.withValue(measured.recordUsage) {
+            var events = CodexEvents()
+            for line in [thread, turn, message, complete] { try events.consume(line) }
+        }
+        let stats = measured.finish(backend: .codex, outcome: .review(hasSupplement: false), selection: .init(backend: .codex))
+        check(stats.usage == CodexUsage(inputTokens: 200, cachedInputTokens: 80, outputTokens: 30, reasoningOutputTokens: 10)
+              && stats.elapsed != nil && stats.details.contains("40.0%") && !stats.details.contains(rewrite),
+              "Read aggregate usage without storing the response")
+        for invalid: Any in [true, -1, 250, 0.25, "30"] {
+            check(CodexUsage.parse(["input_tokens": 200, "cached_input_tokens": invalid, "output_tokens": 2]) == nil,
+                  "Do not turn malformed usage into measured cache hits")
+        }
+        check(CodexUsage.parse(["input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0])?.reasoningOutputTokens == nil,
+              "Missing reasoning usage is distinct from zero")
         let warning = try event(["type": "item.completed", "item": ["type": "error", "message": CodexEvents.featureWarning]])
         let tool = try event(["type": "item.started", "item": ["type": "command_execution"]])
         let error = try event(["type": "item.completed", "item": ["type": "error", "message": "other"]])
@@ -1357,6 +1376,136 @@ struct ContextTests {
         check(state.selection.model == claude && state.selection.effort == .max, "Restore the exact Claude settings")
         state.select(.gemini)
         check(state.selection.model == gemini && state.selection.effort == nil, "Restore the exact Gemini model")
+    }
+
+    private static func runProposalChecks() throws {
+        let symptom = "受け取りコードが表示されません。"
+        let focus = "正常に表示される場合と表示に失敗する場合の操作の違い"
+        let success = "コードが表示されること"
+        func parseScope(_ source: String, _ first: String, _ second: String) throws -> RewriteResult {
+            let request = try RewriteRequest.prepare(original: source, terms: [])
+            let output: [String: Any] = [
+                "specifiedBehavior": NSNull(), "rewrite": source,
+                "supplement": ["kind": "scope", "focus": first, "success": second]
+            ]
+            return try CodexEvents.validated(JSONSerialization.data(withJSONObject: output), request: request)
+        }
+        let scoped = try parseScope(symptom, focus, success)
+        guard let scope = scoped.scope else { fail("Offer both scopes for a concrete symptom") }
+        check(scoped.rewrite == symptom && scoped.supplement == nil && scope == RewriteScope(focus: focus, success: success),
+              "Offer local scope changes without selecting either")
+        check(scope.investigate.contains(RewriteScope.noChange) && scope.fix.contains(RewriteScope.conditionalFix)
+              && scope.fix.contains("同じ手順で" + success), "Construct the scope limits and retest locally")
+        for invalid in [symptom + "原因だけ調べてください。", "どうすれば直りますか？", "変更は禁止です。", "購入ができません。",
+                        symptom + "原因を調べて。", symptom + "調査して", symptom + "直して。"] {
+            check(try parseScope(invalid, focus, success).scope != nil,
+                  "Do not expand an explicit or sensitive request", throwsError: true)
+        }
+        for invalid in ["修正してください。", "設定を元に戻して", "設定を書き換えて", "本番へのデプロイ",
+                        "外部に送信", "3回の比較", "【適用】不具合", ""] {
+            check(try parseScope(symptom, invalid, success).scope != nil,
+                  "Reject commands or other unsafe observation targets", throwsError: true)
+        }
+        for invalid in [focus, "確認してください。", "権限を変更すること", "記録を削除すること", "修正して\n確認すること"] {
+            check(try parseScope(symptom, focus, invalid).scope != nil,
+                  "Require a non-actionable success condition", throwsError: true)
+        }
+        var edit = RewriteSupplementEdit()
+        let choices = [scope.investigate, scope.fix]
+        let edited = "手編集🌱" + symptom
+        let investigating = edited + "\n\n" + scope.investigate
+        let fixing = edited + "\n\n" + scope.fix
+        guard let apply = edit.scopeChange(choices, selecting: 1, in: edited) else { fail("Select investigation") }
+        edit.state = apply.nextState
+        guard let toggle = edit.scopeChange(choices, selecting: 2, in: investigating) else { fail("Switch to a fix") }
+        check(toggle.reversed(whenAppliedTo: investigating)?.expectedDraft == fixing, "Only the selected scope changes")
+        edit.state = toggle.nextState
+        check(edit.scopeChange(choices, selecting: 0, in: fixing)?.reversed(whenAppliedTo: fixing)?.expectedDraft == edited,
+              "Revert the scope without losing edits")
+        edit.validateScope(choices, in: fixing.replacingOccurrences(of: success, with: "別の条件"))
+        check(edit.scopeChange(choices, selecting: 1, in: fixing) == nil, "Protect a manually edited addition")
+
+        let limited = try RewriteRequest.prepare(original: investigating, terms: [], refinementOriginal: symptom)
+        for unsafe in ["原因を調べて修正してください。", "設定を元に戻してください。" + scope.investigate,
+                       "原因を調べて設定を書き換えてください。" + RewriteScope.noChange] {
+            check(try RewriteResult(original: investigating, rewrite: unsafe).respectingScope(of: limited).rewrite == unsafe,
+                  "Reject a refinement that exceeds the approved scope", throwsError: true)
+        }
+        check(try RewriteResult(original: investigating, rewrite: symptom + scope.investigate)
+            .respectingScope(of: limited).rewrite.hasSuffix(RewriteScope.noChange), "Keep investigation-only refinements")
+        let repair = try RewriteRequest.prepare(original: fixing, terms: [], refinementOriginal: symptom)
+        check(try RewriteResult(original: fixing, rewrite: "原因を調べて修正してください。")
+            .respectingScope(of: repair).scope == nil, "Do not lose conditional repair and verification", throwsError: true)
+        check(try RewriteResult(original: fixing, rewrite: symptom + scope.fix)
+            .respectingScope(of: repair).rewrite.hasSuffix(scope.fix), "Accept a scoped fix with retest")
+        let beforeFix = "先に設定を書き換えてください。" + scope.fix
+        check(try RewriteResult(original: fixing, rewrite: beforeFix).respectingScope(of: repair).scope == nil,
+              "Do not add unconditional changes before a conditional fix", throwsError: true)
+        let anchor = "原因を調べてください。"
+        let extra = RewriteSupplement(quote: anchor, replacement: anchor + "設定を元に戻してください。", reason: "調査")
+        check(try RewriteResult(original: fixing, rewrite: anchor + scope.fix, supplement: extra)
+            .respectingScope(of: repair).supplement == nil, "Reject an optional change outside a conditional fix")
+        check(try parseScope("アプリを更新しましたが、" + symptom, focus, success).scope != nil,
+              "Past actions are not instructions to make changes")
+        let observed = "受け取りQRが表示できなくなりました"
+        let term = GlossaryTerm(name: "Local confirmation", definition: "修正前の手順で不具合が解消したかを確認するテスト。")
+        func replay(_ source: String, glossary: [GlossaryTerm] = []) throws -> RewriteResult {
+            let request = try RewriteRequest.prepare(original: source, terms: glossary)
+            let body: [String: Any] = ["specifiedBehavior": NSNull(), "rewrite": source + "。", "supplement": NSNull()]
+            return try CodexEvents.validated(JSONSerialization.data(withJSONObject: body), request: request)
+        }
+        let local = try replay(observed, glossary: [term])
+        check(local.scope?.fix.contains(term.name) == true && local.scope?.fix.contains("受け取りQRが表示できること") == true,
+              "Offer an on-device choice for a punctuation-only report using a matching registered term")
+        check(try replay(observed).scope?.fix.contains(term.name) == false, "Never manufacture a missing term")
+        for excluded in ["原因を調べて。表示できなくなりました", "感想です", "送信できなくなりました", "購入ができません",
+                         "どうすれば表示できますか？", "変更は行わないでください。表示できなくなりました"] {
+            check(try replay(excluded).scope == nil, "Do not broaden restricted or unrelated input with a local choice")
+        }
+        let terms = [GlossaryTerm(name: "Example", definition: "用語の例。")]
+        let first = try RewriteRequest.prepare(original: symptom, terms: terms)
+        let other = try RewriteRequest.prepare(original: "テストが途中で止まります。", terms: terms)
+        let firstInput = try CodexRewrite.input(first)
+        let otherInput = try CodexRewrite.input(other)
+        let payload = try first.encoded()
+        let prefix = firstInput.dropLast(payload.count)
+        check(firstInput.suffix(payload.count) == payload && otherInput.starts(with: prefix),
+              "Put static instructions before all variable input")
+        check(String(decoding: prefix, as: UTF8.self).contains("refinementDraft") &&
+              String(decoding: prefix, as: UTF8.self).contains("scope"),
+              "Teach the generator to preserve chosen scope and treat the draft as quoted data")
+        let request = try RewriteRequest.prepare(original: fixing, terms: terms, refinementOriginal: symptom)
+        let data = try request.encoded()
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let firstObject = try JSONSerialization.jsonObject(with: payload) as? [String: Any]
+        check(firstObject?["refinementDraft"] == nil && object?["original"] as? String == symptom &&
+              object?["refinementDraft"] as? String == fixing && object?.count == 3,
+              "Only a confirmed refinement includes an edited draft")
+        check(try CodexRewrite.input(request).starts(with: firstInput.dropLast()) &&
+              (object?["glossary"] as? [[String: String]]) == (firstObject?["glossary"] as? [[String: String]]),
+              "Keep instructions, glossary and original before the draft in a fresh request")
+        check(try RewriteRequest.prepare(original: fixing, terms: [], refinementOriginal: " ").terms.isEmpty,
+              "Validate both inputs", throwsError: true)
+        var state = RewriteSelectionState(selection: RewriteSelection(backend: .codex))
+        let high = RewriteSelection(backend: .codex, codex: .init(model: .luna, effort: .high))
+        check(state.forRefinement?.selection == high && state.selection.codex == .standard, "Raise effort only for the new request")
+        state.selectModel(.astra, effort: .low)
+        check(state.forRefinement?.selection.codex == .init(model: .astra, effort: .high), "Retain a manually selected model")
+        state.catalogs[.codex] = [.init(id: .astra, efforts: [.low], defaultEffort: .low)]
+        check(state.forRefinement == nil, "Never switch to a different model when high is unavailable")
+        state.selectModel(RewriteModelID(rawValue: "custom-model")!, effort: .high)
+        check(state.forRefinement == state, "Allow high when this model has already generated at high")
+        for backend in [RewriteBackend.apple, .claude, .gemini] {
+            state.select(backend)
+            check(state.forRefinement == nil, "Do not transmit non-Codex drafts to Codex")
+        }
+        let submitted = RewriteSubmission(request: request, selection: high)
+        check(submitted.matches(original: symptom, selection: high) && !submitted.matches(original: fixing, selection: high),
+              "Review a refinement against its initial source")
+        let changed = try RewriteRequest.prepare(original: "8件を確認", terms: [], refinementOriginal: "5件を確認")
+        let assessment = RewriteReviewAssessment(submission: .init(request: changed, selection: high), source: "5件を確認",
+            draft: "5件を確認してください。", selection: high, replacementOriginal: "5件を確認", isComposing: false, status: nil)
+        check(assessment.notices.contains { $0.contains("改善前") }, "Warn when the model undoes a number edit")
     }
 
     private static func runProviderChecks() throws {

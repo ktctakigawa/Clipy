@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: December 13, 2026
+Last updated: December 15, 2026
 
 Clipy is a clipboard extension app for macOS. Clipboard data can contain
 sensitive information, so Clipy will never transmit clipboard contents or
@@ -44,6 +44,14 @@ it. If you edit the source and regenerate, Clipy recalculates the glossary
 selection and asks for confirmation with the edited source and chosen provider
 before generating again.
 
+When the rewrite offers a choice between investigating and fixing an issue,
+selecting a scope or removing its added text updates the draft on your Mac.
+With a supported Codex model, you can choose to refine the current draft.
+The confirmation shows the source text, current draft (including manual edits
+and accepted additions), and the eligible glossary names and definitions.
+Confirming sends these to Codex in a new isolated, temporary conversation
+using the same model with high reasoning effort. Cache reuse can vary.
+
 The interactive snippet test also asks before sending. The noninteractive
 `--rewrite` command processes each supplied input immediately without a
 confirmation dialog. It defaults to Codex regardless of the menu selection.
@@ -53,8 +61,11 @@ on-device term suggestion service also runs locally.
 The helper's menu can show why a rewrite did or did not include a
 supplement. It keeps only the latest shortcut or rewrite service attempt
 in memory, including the selected provider, time, outcome, and predefined
-reason codes. This record excludes source text, model responses, glossary
-entries, credentials, and raw error messages. The helper neither writes
+reason codes. When available, it also includes the built-in model name,
+reasoning effort, elapsed generation time, and Codex token counts (input,
+cached input, output, and reasoning). It excludes custom model names,
+source text, model responses, glossary entries, credentials, and raw error
+messages. The helper neither writes
 the record to disk nor sends it anywhere. Quitting clears it.
 
 ## Summary

@@ -22,6 +22,25 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["scope"]
+            },
+            "focus": {
+              "type": "string",
+              "description": "正常時と比べて原因を切り分けるための観察対象。名詞句のみ。"
+            },
+            "success": {
+              "type": "string",
+              "description": "修正後に確認する結果。「こと」で終わる句のみ。"
+            }
+          },
+          "required": ["kind", "focus", "success"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
             "quote": {
               "type": "string"
             },

@@ -107,6 +107,11 @@ struct RewriteSubmission: Sendable {
     let request: RewriteRequest
     let selection: RewriteSelection
 
+    var refinementOriginal: String? { request.refinementOriginal }
+    var isRefinement: Bool { refinementOriginal != nil }
+    var canRefine: Bool { selection.codex != nil }
+    var reviewOriginal: String { refinementOriginal ?? request.original }
+
     var previewTerms: [GlossaryTerm] {
         guard selection.backend.isOnDevice else { return request.confirmationTerms }
         return SnippetGlossarySelection.ranked(request.terms, for: request.original).prefix(1).map {
@@ -115,10 +120,11 @@ struct RewriteSubmission: Sendable {
     }
 
     func matches(original: String, selection: RewriteSelection) -> Bool {
-        original.utf8.elementsEqual(request.original.utf8) && self.selection == selection
+        original.utf8.elementsEqual(reviewOriginal.utf8) && self.selection == selection
     }
 
     func generate(deadline: TimeInterval) async throws -> RewriteResult {
+        guard !isRefinement || (canRefine && selection.effort == .high) else { throw RewriteError.invalidProvider }
         if let codex = selection.codex {
             return try CodexRewrite.generate(request, deadline: deadline, options: codex)
         }
@@ -144,6 +150,16 @@ struct RewriteSelectionState: Equatable {
         self.rememberedCodex = selection.codex ?? rememberedCodex
         rememberedClaude = selection.claude ?? .standard
         rememberedGemini = selection.gemini ?? .geminiDefault
+    }
+
+    var forRefinement: Self? {
+        guard let codex = selection.codex else { return nil }
+        if codex.effort == .high { return self }
+        let models = catalogs[.codex] ?? RewriteModel.fallback(for: .codex)
+        guard models.first(where: { $0.id == codex.model })?.efforts.contains(.high) == true else { return nil }
+        var state = self
+        state.selectModel(codex.model, effort: .high)
+        return state
     }
 
     mutating func select(_ backend: RewriteBackend, codex: CodexRewriteOptions? = nil) {
@@ -175,7 +191,9 @@ struct RewriteReviewAssessment {
          replacementOriginal: String, isComposing: Bool, status: String?) {
         current = submission.matches(original: source, selection: selection)
         sourceIsValid = (try? ContextConversion.check(source)) != nil
-        let changedNumbers = RewriteResult.numbers(in: submission.request.original) != RewriteResult.numbers(in: draft)
+        let numbers = RewriteResult.numbers(in: draft)
+        let changedNumbers = RewriteResult.numbers(in: submission.reviewOriginal) != numbers
+        let changedDraftNumbers = submission.isRefinement && RewriteResult.numbers(in: submission.request.original) != numbers
         let applicable = RewriteResult.isApplicable(draft, to: replacementOriginal)
         confirmedDraft = current && !isComposing && applicable ? draft : nil
 
@@ -187,7 +205,11 @@ struct RewriteReviewAssessment {
         } else if !applicable {
             messages.append("書き換え案は空白以外の文章に編集し、元の入力欄と異なる内容にしてください。")
         }
-        if changedNumbers { messages.append("数値や時刻に違いがあります。原文と照らし合わせてください。") }
+        if changedDraftNumbers {
+            messages.append("改善前の案と数値や時刻が異なります。内容を確認してください。")
+        } else if changedNumbers {
+            messages.append("数値や時刻に違いがあります。原文と照らし合わせてください。")
+        }
         notices = messages
     }
 }
