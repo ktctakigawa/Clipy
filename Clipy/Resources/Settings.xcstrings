@@ -1,6 +1,28 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Capture and Copy Path" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撮影してパスをコピー"
+          }
+        }
+      }
+    },
+    "Capture and Copy Image" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撮影して画像をコピー"
+          }
+        }
+      }
+    },
     "Create from current snippets…" : {
       "extractionState" : "manual",
       "localizations" : {

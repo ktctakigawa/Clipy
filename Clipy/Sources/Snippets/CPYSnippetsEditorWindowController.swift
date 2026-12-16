@@ -591,8 +591,7 @@ extension CPYSnippetsEditorWindowController: RecordViewDelegate {
     }
 
     func recordView(_ recordView: RecordView, canRecordKeyCombo keyCombo: KeyCombo) -> Bool {
-        guard selectedFolder != nil else { return false }
-        return true
+        selectedFolder != nil && hotKeyService.canAssignNonScreenshotShortcut(keyCombo)
     }
 
     func recordView(_ recordView: RecordView, didChangeKeyCombo keyCombo: KeyCombo?) {

@@ -103,6 +103,13 @@ items and private snippets pasted by Clipy are excluded from its history
 capture. Older Realm archives, legacy clipboard files and existing backups
 remain outside the scope of this encryption.
 
+## Screenshot Shortcuts
+
+Pressing Command–Shift–6 or Command–Shift–7 starts an interactive macOS screen
+capture. macOS may request screen recording permission. Clipy saves the capture
+to the Desktop and copies either its absolute path or its image to the macOS
+pasteboard. Clipy processes these captures on your Mac.
+
 ## Network Communication
 
 Clipy's intended network communication is limited to the following services:

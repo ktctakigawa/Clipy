@@ -4,11 +4,34 @@ import SwiftUI
 
 struct ShortcutRecorder: NSViewRepresentable {
     let keyCombo: KeyCombo?
-    var clearButtonMode: RecordView.ClearButtonMode = .whenRecorded
-    let didChange: (KeyCombo?) -> Void
+    let clearButtonMode: RecordView.ClearButtonMode
+    private let canRecord: (KeyCombo) -> Bool
+    private let attemptChange: (KeyCombo?) -> Bool
+
+    init(
+        keyCombo: KeyCombo?,
+        clearButtonMode: RecordView.ClearButtonMode = .whenRecorded,
+        canRecord: @escaping (KeyCombo) -> Bool,
+        didChange: @escaping (KeyCombo?) -> Void
+    ) {
+        self.keyCombo = keyCombo
+        self.clearButtonMode = clearButtonMode
+        self.canRecord = canRecord
+        self.attemptChange = {
+            didChange($0)
+            return true
+        }
+    }
+
+    init(keyCombo: KeyCombo?, attemptChange: @escaping (KeyCombo?) -> Bool) {
+        self.keyCombo = keyCombo
+        self.clearButtonMode = .whenRecorded
+        self.canRecord = { _ in true }
+        self.attemptChange = attemptChange
+    }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(didChange: didChange)
+        Coordinator(keyCombo: keyCombo, canRecord: canRecord, attemptChange: attemptChange)
     }
 
     func makeNSView(context: Context) -> RecordView {
@@ -24,7 +47,9 @@ struct ShortcutRecorder: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: RecordView, context: Context) {
-        context.coordinator.didChange = didChange
+        context.coordinator.keyCombo = keyCombo
+        context.coordinator.canRecord = canRecord
+        context.coordinator.attemptChange = attemptChange
         nsView.clearButtonMode = clearButtonMode
         if !nsView.isRecording, nsView.keyCombo != keyCombo {
             nsView.keyCombo = keyCombo
@@ -37,18 +62,33 @@ struct ShortcutRecorder: NSViewRepresentable {
     }
 
     final class Coordinator: NSObject, RecordViewDelegate {
-        var didChange: (KeyCombo?) -> Void
+        var keyCombo: KeyCombo?
+        var canRecord: (KeyCombo) -> Bool
+        var attemptChange: (KeyCombo?) -> Bool
 
-        init(didChange: @escaping (KeyCombo?) -> Void) {
-            self.didChange = didChange
+        init(
+            keyCombo: KeyCombo?,
+            canRecord: @escaping (KeyCombo) -> Bool,
+            attemptChange: @escaping (KeyCombo?) -> Bool
+        ) {
+            self.keyCombo = keyCombo
+            self.canRecord = canRecord
+            self.attemptChange = attemptChange
         }
 
         func recordViewShouldBeginRecording(_ recordView: RecordView) -> Bool { true }
 
-        func recordView(_ recordView: RecordView, canRecordKeyCombo keyCombo: KeyCombo) -> Bool { true }
+        func recordView(_ recordView: RecordView, canRecordKeyCombo keyCombo: KeyCombo) -> Bool {
+            canRecord(keyCombo)
+        }
 
         func recordView(_ recordView: RecordView, didChangeKeyCombo keyCombo: KeyCombo?) {
-            didChange(keyCombo)
+            if attemptChange(keyCombo) {
+                self.keyCombo = keyCombo
+            } else {
+                recordView.keyCombo = self.keyCombo
+                NSSound.beep()
+            }
         }
 
         func recordViewDidEndRecording(_ recordView: RecordView) {}

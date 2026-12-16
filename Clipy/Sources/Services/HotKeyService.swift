@@ -13,11 +13,17 @@
 import Cocoa
 import Dependencies
 import Foundation
+import KeyHolder
 import Magnet
+import OSLog
 import Sharing
 
 final class HotKeyService: NSObject {
     // MARK: - Properties
+    @MainActor private lazy var screenshotCaptureService = ScreenshotCaptureService()
+    @MainActor private var screenshotHotKeys: [ScreenshotCaptureMode: HotKey] = [:]
+    private static let logger = Logger(subsystem: "com.clipy-app.Clipy", category: "HotKeyService")
+
     @Dependency(\.snippetRepository)
     private var snippetRepository
     @Dependency(\.firebase)
@@ -41,10 +47,13 @@ final class HotKeyService: NSObject {
     private var clearHistoryKeyCombo
     @Shared(.folderKeyCombos)
     private var folderKeyCombos
+    @Shared(.screenshotKeyCombos)
+    private var screenshotKeyCombos
 }
 
 // MARK: - Setup
 extension HotKeyService {
+    @MainActor
     func setupDefaultHotKeys() {
         // Snippet hotkey
         setupSnippetHotKeys()
@@ -60,6 +69,112 @@ extension HotKeyService {
         changeClearHistoryKeyCombo(clearHistoryKeyCombo)
         // Settings
         changeSettingsKeyCombo(settingsKeyCombo)
+        registerScreenshotHotKeys()
+    }
+
+    @MainActor
+    @discardableResult
+    func registerScreenshotHotKeys(
+        captureService: ScreenshotCaptureService? = nil,
+        register: (HotKey) -> Bool = { $0.register() }
+    ) -> Set<ScreenshotCaptureMode> {
+        for mode in ScreenshotCaptureMode.allCases where screenshotHotKeys[mode] == nil {
+            guard let keyCombo = screenshotKeyCombos[mode.rawValue] else { continue }
+            screenshotHotKeys[mode] = registerScreenshotHotKey(
+                mode, keyCombo: keyCombo, captureService: captureService, register: register
+            )
+        }
+        return Set(screenshotHotKeys.keys)
+    }
+
+    @MainActor
+    func changeScreenshotKeyCombo(
+        _ mode: ScreenshotCaptureMode,
+        keyCombo: KeyCombo?,
+        captureService: ScreenshotCaptureService? = nil,
+        register: (HotKey) -> Bool = { $0.register() },
+        unregister: (HotKey) -> Void = { $0.unregister() }
+    ) -> Bool {
+        let previous = screenshotHotKeys[mode]
+        if let keyCombo, previous?.keyCombo != keyCombo {
+            guard let replacement = registerScreenshotHotKey(
+                mode, keyCombo: keyCombo, captureService: captureService, register: register
+            ) else { return false }
+            if let previous { unregister(previous) }
+            screenshotHotKeys[mode] = replacement
+        } else if keyCombo == nil, let previous {
+            unregister(previous)
+            screenshotHotKeys.removeValue(forKey: mode)
+        }
+
+        // A missing entry in a saved dictionary represents a cleared shortcut.
+        $screenshotKeyCombos.withLock { $0[mode.rawValue] = keyCombo }
+        return true
+    }
+
+    @MainActor
+    func canAssignNonScreenshotShortcut(_ keyCombo: KeyCombo) -> Bool {
+        !screenshotKeyCombos.values.contains { Self.conflicts($0, keyCombo) }
+            && !screenshotHotKeys.values.contains { Self.conflicts($0.keyCombo, keyCombo) }
+    }
+
+    private static func conflicts(_ first: KeyCombo, _ second: KeyCombo) -> Bool {
+        first.modifiers == second.modifiers
+            && first.doubledModifiers == second.doubledModifiers
+            && (first == second || first.currentKeyCode == second.currentKeyCode)
+    }
+
+    @MainActor
+    private func registerScreenshotHotKey(
+        _ mode: ScreenshotCaptureMode,
+        keyCombo: KeyCombo,
+        captureService: ScreenshotCaptureService?,
+        register: (HotKey) -> Bool
+    ) -> HotKey? {
+        let otherMode: ScreenshotCaptureMode = mode == .path ? .image : .path
+        let otherCombos: [KeyCombo?] = [
+            mainKeyCombo, historyKeyCombo, snippetKeyCombo, editSnippetsKeyCombo, clearHistoryKeyCombo,
+            settingsKeyCombo, screenshotKeyCombos[otherMode.rawValue], screenshotHotKeys[otherMode]?.keyCombo
+        ]
+        guard !otherCombos.compactMap({ $0 }).contains(where: { Self.conflicts($0, keyCombo) }),
+              !folderKeyCombos.values.contains(where: { Self.conflicts($0, keyCombo) }) else {
+            Self.logger.error("Screenshot shortcut for \(mode.rawValue, privacy: .public) conflicts with a Clipy shortcut.")
+            return nil
+        }
+
+        let identifier = "ScreenshotCapture.\(mode.rawValue)"
+        // Register the replacement before removing the previous key.
+        let registrationID = screenshotHotKeys[mode] == nil ? identifier : "\(identifier).\(UUID())"
+        let captureService = captureService ?? screenshotCaptureService
+        let hotKey = Self.makeHotKey(identifier: registrationID, keyCombo: keyCombo) { [weak captureService] in
+            captureService?.start(mode)
+        }
+        guard register(hotKey) else {
+            Self.logger.error("Could not register screenshot shortcut for \(mode.rawValue, privacy: .public).")
+            return nil
+        }
+        Self.logger.info("Registered screenshot shortcut for \(mode.rawValue, privacy: .public).")
+        return hotKey
+    }
+
+    static func makeHotKey(
+        identifier: String,
+        keyCombo: KeyCombo,
+        isRecording: @escaping @MainActor () -> Bool = {
+            (NSApp?.keyWindow?.firstResponder as? RecordView)?.isRecording == true
+        },
+        handler: @escaping @MainActor () -> Void
+    ) -> HotKey {
+        HotKey(identifier: identifier, keyCombo: keyCombo, actionQueue: .session) { hotKey in
+            // Check while Magnet is handling the input, before the recorder can leave recording mode.
+            guard !MainActor.assumeIsolated({ isRecording() }) else { return }
+            HotKey.ActionQueue.main.execute { [weak hotKey] in
+                guard let hotKey else { return }
+                withExtendedLifetime(hotKey) {
+                    MainActor.assumeIsolated { handler() }
+                }
+            }
+        }
     }
 
     func change(with type: MenuType, keyCombo: KeyCombo?) {
@@ -75,7 +190,7 @@ extension HotKeyService {
         HotKeyCenter.shared.unregisterHotKey(with: type.rawValue)
         // Register new hotkey
         guard let keyCombo = keyCombo else { return }
-        let hotKey = HotKey(identifier: type.rawValue, keyCombo: keyCombo) { [weak self] _ in
+        let hotKey = Self.makeHotKey(identifier: type.rawValue, keyCombo: keyCombo) { [weak self] in
             self?.menuManager.popUpMenu(type)
             self?.firebase.logEvent(event: .popUpMenu(type))
         }
@@ -88,7 +203,7 @@ extension HotKeyService {
         HotKeyCenter.shared.unregisterHotKey(with: "ClearHistory")
         // Register new hotkey
         guard let keyCombo = keyCombo else { return }
-        let hotkey = HotKey(identifier: "ClearHistory", keyCombo: keyCombo) { [weak self] _ in
+        let hotkey = Self.makeHotKey(identifier: "ClearHistory", keyCombo: keyCombo) { [weak self] in
             self?.clipService.clearAllHistory()
         }
         hotkey.register()
@@ -100,7 +215,7 @@ extension HotKeyService {
         HotKeyCenter.shared.unregisterHotKey(with: "EditSnippets")
         // Register new hotkey
         guard let keyCombo = keyCombo else { return }
-        let hotkey = HotKey(identifier: "EditSnippets", keyCombo: keyCombo) { _ in
+        let hotkey = Self.makeHotKey(identifier: "EditSnippets", keyCombo: keyCombo) {
             NSApp.activate(ignoringOtherApps: true)
             CPYSnippetsEditorWindowController.sharedController.showWindow(nil)
         }
@@ -111,7 +226,7 @@ extension HotKeyService {
         guard let keyCombo = keyCombo else { return }
         $settingsKeyCombo.withLock { $0 = keyCombo }
         HotKeyCenter.shared.unregisterHotKey(with: "Settings")
-        let hotKey = HotKey(identifier: "Settings", keyCombo: keyCombo) { _ in
+        let hotKey = Self.makeHotKey(identifier: "Settings", keyCombo: keyCombo) {
             NSApp.sendAction(#selector(AppDelegate.showSettingsWindow), to: NSApp.delegate, from: nil)
         }
         hotKey.register()
@@ -128,7 +243,7 @@ extension HotKeyService {
         // Reset hotkey
         HotKeyCenter.shared.unregisterHotKey(with: identifier)
         // Register new hotkey
-        let hotKey = HotKey(identifier: identifier, keyCombo: keyCombo) { [weak self] _ in
+        let hotKey = Self.makeHotKey(identifier: identifier, keyCombo: keyCombo) { [weak self] in
             guard let self else { return }
             guard let folderID = UUID(uuidString: identifier) else { return }
             guard let folderDetail = snippetRepository.fetchFolderDetail(id: SnippetFolder.ID(rawValue: folderID)) else {

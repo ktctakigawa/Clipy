@@ -232,6 +232,16 @@ extension SharedKey where Self == AppStorageKey<[String: KeyCombo]>.Default {
     static var folderKeyCombos: Self {
         Self[.appStorage(AppStorageKeys.folderKeyCombos.rawValue), default: [:]]
     }
+
+    static var screenshotKeyCombos: Self {
+        Self[
+            .appStorage(AppStorageKeys.screenshotKeyCombos.rawValue),
+            default: [
+                ScreenshotCaptureMode.path.rawValue: KeyCombo(key: .six, cocoaModifiers: [.command, .shift]),
+                ScreenshotCaptureMode.image.rawValue: KeyCombo(key: .seven, cocoaModifiers: [.command, .shift])
+            ]
+        ]
+    }
 }
 
 extension SharedKey where Self == AppStorageKey<[ApplicationInformation]>.Default {
