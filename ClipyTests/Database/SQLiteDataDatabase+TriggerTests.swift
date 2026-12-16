@@ -19,7 +19,9 @@ import Testing
 @MainActor
 @Suite(
     .dependencies {
-        try $0.bootstrapDatabase()
+        let legacyDatabase = try DatabaseQueue()
+        try DependencyValues.migrateBaseDatabase(legacyDatabase)
+        $0.defaultDatabase = legacyDatabase
     }
 )
 struct SQLiteDataDatabaseTriggerTests {

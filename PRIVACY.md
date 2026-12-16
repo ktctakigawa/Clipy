@@ -89,9 +89,19 @@ However, clipboard managers can store sensitive information locally. We
 recommend excluding password managers and other sensitive apps from Clipy's
 history recording when possible.
 
-Clipy does not currently claim that locally stored clipboard history is
-encrypted. If your Mac contains sensitive data, we recommend enabling FileVault
-and using macOS security features appropriately.
+Clipy encrypts its clipboard history, saved tabs and their contents, and
+private snippets using AES-256-GCM. The encryption key stays in this Mac's
+login Keychain with synchronization disabled. Clipy migrates its active
+SQLite history on the first launch after updating and removes the legacy
+history index from that database. If the key is unavailable or protected
+data fails verification, Clipy locks the protected store and keeps its data.
+Losing the key prevents recovery of encrypted data. Regular snippets still
+use the user-selected snippets file.
+
+Pasting makes the content available through the macOS pasteboard. Saved
+items and private snippets pasted by Clipy are excluded from its history
+capture. Older Realm archives, legacy clipboard files and existing backups
+remain outside the scope of this encryption.
 
 ## Network Communication
 

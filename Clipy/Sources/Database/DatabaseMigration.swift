@@ -23,68 +23,118 @@ struct DatabaseMigration {
     @Dependency(\.deviceIdentifier)
     private var deviceIdentifier
 
-    func migrateFromRealmToSQLiteData() {
-        guard let realm = realm() else { return }
+    @Dependency(\.privateClipboardStore)
+    private var store
 
-        let histories = migratePasteboardHistories(from: realm)
-        let snippets = migrateSnippets(from: realm)
-
-        withErrorReporting {
-            try database.write { database in
-                try PasteboardHistory.upsert { histories.0 }.execute(database)
-                try PasteboardHistoryAsset.upsert { histories.1 }.execute(database)
-                try PasteboardHistoryThumbnailAsset.upsert { histories.2 }.execute(database)
-
-                try SnippetFolder.upsert { snippets.0 }.execute(database)
-                try Snippet.upsert { snippets.1 }.execute(database)
-            }
+    static func prepareRealmMigration(in database: any DatabaseWriter, sqliteFileExisted: Bool) throws {
+        try database.write { connection in
+            guard try !connection.tableExists("clipyRealmMigration") else { return }
+            let existingSQLiteDatabase = try sqliteFileExisted || connection.tableExists("grdb_migrations")
+            try connection.execute(sql: """
+                CREATE TABLE clipyRealmMigration (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    snippetsPending INTEGER NOT NULL,
+                    historiesPending INTEGER NOT NULL,
+                    historiesSkipped INTEGER NOT NULL DEFAULT 0
+                ) STRICT
+                """)
+            try connection.execute(
+                sql: "INSERT INTO clipyRealmMigration (id, snippetsPending, historiesPending) VALUES (1, ?, ?)",
+                arguments: [!existingSQLiteDatabase, !existingSQLiteDatabase]
+            )
         }
     }
 
-    // swiftlint:disable:next large_tuple
-    private func migratePasteboardHistories(from realm: Realm) -> ([PasteboardHistory], [PasteboardHistoryAsset], [PasteboardHistoryThumbnailAsset]) {
-        var historiesByID = [PasteboardHistory.ID: PasteboardHistory]()
-        var assetsByHistoryID = [PasteboardHistory.ID: [PasteboardHistoryAsset]]()
-        var thumbnailsByHistoryID = [PasteboardHistory.ID: PasteboardHistoryThumbnailAsset]()
-
-        realm.objects(CPYClip.self)
-            .forEach { clip in
-                guard let data = NSKeyedUnarchiver.unarchiveObject(withFile: clip.dataPath) as? CPYClipData else { return }
-                guard let content = data.toPasteboardContent() else { return }
-
-                // If multiple histories contain the same data, keep only the latest history.
-                let id = PasteboardHistory.ID(rawValue: content.hash)
-                if historiesByID[id]?.updateAt ?? Int.min < clip.updateTime {
-                    historiesByID[id] = PasteboardHistory(
-                        id: id,
-                        title: clip.title,
-                        ocrText: nil,
-                        pasteboardTypes: content.types,
-                        createdAt: clip.updateTime,
-                        updateAt: clip.updateTime,
-                        deviceID: deviceIdentifier
-                    )
-                }
-                if assetsByHistoryID[id] == nil {
-                    assetsByHistoryID[id] = content.assets.enumerated().map { index, asset in
-                        PasteboardHistoryAsset(
-                            id: .init(UUID()),
-                            pasteboardHistoryID: id,
-                            index: index,
-                            pasteboardType: asset.type,
-                            data: asset.data
-                        )
-                    }
-                }
-                if thumbnailsByHistoryID[id] == nil, let thumbnail = thumbnailAsset(from: content, id: id) {
-                    thumbnailsByHistoryID[id] = thumbnail
-                }
+    func migrateRealmIfNeeded() {
+        do {
+            let pending = try database.read { connection in
+                try Bool.fetchOne(connection, sql: "SELECT snippetsPending OR historiesPending FROM clipyRealmMigration WHERE id = 1")
             }
-        return (
-            Array(historiesByID.values),
-            assetsByHistoryID.values.flatMap { $0 },
-            Array(thumbnailsByHistoryID.values)
-        )
+            if pending == true {
+                migrateFromRealmToSQLiteData()
+            }
+        } catch {
+            store.failProtection()
+        }
+    }
+
+    func skippedRealmHistories() throws -> Int {
+        try database.read { connection in
+            try Int.fetchOne(connection, sql: "SELECT historiesSkipped FROM clipyRealmMigration WHERE id = 1") ?? 0
+        }
+    }
+
+    func migrateFromRealmToSQLiteData() {
+        do {
+            let realm = try realm()?.freeze()
+            try database.write { connection in
+                guard try Bool.fetchOne(connection, sql: "SELECT snippetsPending FROM clipyRealmMigration WHERE id = 1") == true else { return }
+                if let realm {
+                    let snippets = migrateSnippets(from: realm)
+                    try SnippetFolder.upsert { snippets.0 }.execute(connection)
+                    try Snippet.upsert { snippets.1 }.execute(connection)
+                }
+                try connection.execute(sql: "UPDATE clipyRealmMigration SET snippetsPending = 0 WHERE id = 1")
+            }
+            try store.write { connection, cipher in
+                guard try Bool.fetchOne(connection, sql: "SELECT historiesPending FROM clipyRealmMigration WHERE id = 1") == true else { return }
+                let skipped = try realm.map { try migratePasteboardHistories(from: $0, to: connection, cipher: cipher) } ?? 0
+                try connection.execute(
+                    sql: "UPDATE clipyRealmMigration SET historiesPending = 0, historiesSkipped = ? WHERE id = 1",
+                    arguments: [skipped]
+                )
+            }
+        } catch PrivateClipboardError.unavailable {
+            // Keep the Realm import pending until the protected store can be opened.
+        } catch {
+            store.failProtection()
+        }
+    }
+
+    private func migratePasteboardHistories(from realm: Realm, to connection: Database, cipher: PrivateClipboardCipher) throws -> Int {
+        var skipped = 0
+        for clip in realm.objects(CPYClip.self) {
+            guard let content = archivedContent(at: URL(fileURLWithPath: clip.dataPath)) else {
+                skipped += 1
+                continue
+            }
+            let id = PasteboardHistory.ID(rawValue: content.hash)
+            let storageID = cipher.historyStorageID(id)
+            if let existing = try PrivateClipboardStore.historyRow(connection, storageID: storageID),
+               try cipher.historyDisplay(existing).updateAt >= clip.updateTime {
+                continue
+            }
+            let history = PasteboardHistory(
+                id: id,
+                title: clip.title,
+                ocrText: nil,
+                pasteboardTypes: content.types,
+                createdAt: clip.updateTime,
+                updateAt: clip.updateTime,
+                deviceID: deviceIdentifier
+            )
+            let thumbnail = PrivateClipboardThumbnail(content: content)
+            try PrivateClipboardStore.saveHistory(history, content: content, thumbnail: thumbnail, connection: connection, cipher: cipher)
+            guard let row = try PrivateClipboardStore.historyRow(connection, storageID: storageID, columns: "*"),
+                  try cipher.historyDisplay(row).history == history,
+                  try cipher.content(row, expectedTypes: history.pasteboardTypes) == content,
+                  try cipher.thumbnail(row, expected: thumbnail != nil) == thumbnail else {
+                throw PrivateClipboardError.invalidRecord
+            }
+        }
+        return skipped
+    }
+
+    private func archivedContent(at url: URL) -> PasteboardContent? {
+        // Unreadable files and invalid archives count as skipped legacy clips.
+        guard let archive = try? Data(contentsOf: url),
+              let reader = try? NSKeyedUnarchiver(forReadingFrom: archive) else { return nil }
+        reader.requiresSecureCoding = false
+        reader.decodingFailurePolicy = .setErrorAndReturn
+        let object = reader.decodeObject(forKey: NSKeyedArchiveRootObjectKey) as? CPYClipData
+        reader.finishDecoding()
+        guard reader.error == nil else { return nil }
+        return object?.toPasteboardContent()
     }
 
     private func migrateSnippets(from realm: Realm) -> ([SnippetFolder], [Snippet]) {
@@ -120,40 +170,16 @@ struct DatabaseMigration {
 }
 
 private extension DatabaseMigration {
-    func thumbnailAsset(from content: PasteboardContent, id: PasteboardHistory.ID) -> PasteboardHistoryThumbnailAsset? {
-        var asset: PasteboardHistoryThumbnailAsset?
-        if let thumbnailImage = content.thumbnailImage, let thumbnailData = thumbnailImage.tiffRepresentation {
-            asset = PasteboardHistoryThumbnailAsset(
-                pasteboardHistoryID: id,
-                kind: .image,
-                data: thumbnailData
-            )
+    func realm() throws -> Realm? {
+        if let url = realmConfiguration.fileURL {
+            do {
+                guard try url.checkResourceIsReachable() else { return nil }
+            } catch CocoaError.fileReadNoSuchFile {
+                return nil
+            } catch CocoaError.fileNoSuchFile {
+                return nil
+            }
         }
-        if let colorCodeImage = content.colorCodeImage, let colorCodeData = colorCodeImage.tiffRepresentation {
-            asset = PasteboardHistoryThumbnailAsset(
-                pasteboardHistoryID: id,
-                kind: .colorCode,
-                data: colorCodeData
-            )
-        }
-        return asset
-    }
-}
-
-private extension DatabaseMigration {
-    func realm() -> Realm? {
-        do {
-            return try Realm(configuration: realmConfiguration)
-        } catch {
-            guard let url = realmConfiguration.fileURL else { return nil }
-
-            // If Realm cannot be opened, remove the .lock file and management folder to make it open whenever possible.
-            let lockURL = url.appendingPathExtension("lock")
-            let managementURL = url.appendingPathExtension("management")
-            try? FileManager.default.removeItem(at: lockURL)
-            try? FileManager.default.removeItem(at: managementURL)
-
-            return try? Realm(configuration: realmConfiguration)
-        }
+        return try Realm(configuration: realmConfiguration)
     }
 }

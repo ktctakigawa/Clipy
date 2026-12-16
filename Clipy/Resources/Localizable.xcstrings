@@ -1,6 +1,303 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Skipped older history with missing or unreadable files." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルが見つからないか読み取れない旧履歴は取り込めませんでした。"
+          }
+        }
+      }
+    },
+    "No items saved in this tab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このタブには保存した項目がありません。"
+          }
+        }
+      }
+    },
+    "Saved Tabs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存タブ"
+          }
+        }
+      }
+    },
+    "New Tab…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいタブ…"
+          }
+        }
+      }
+    },
+    "Name the Tab" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しいタブ"
+          }
+        }
+      }
+    },
+    "Tab name" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タブ名"
+          }
+        }
+      }
+    },
+    "Save History to Tab…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "履歴をタブに保存…"
+          }
+        }
+      }
+    },
+    "Choose History and Tab" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "履歴をタブに保存"
+          }
+        }
+      }
+    },
+    "Private Snippets" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開スニペット"
+          }
+        }
+      }
+    },
+    "New Private Snippet…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい非公開スニペット…"
+          }
+        }
+      }
+    },
+    "Create Private Snippet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい非公開スニペット"
+          }
+        }
+      }
+    },
+    "Edit Private Snippet" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開スニペットを編集"
+          }
+        }
+      }
+    },
+    "Delete Tab…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タブを削除…"
+          }
+        }
+      }
+    },
+    "Delete this tab and its saved items?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このタブと保存した項目を削除しますか？"
+          }
+        }
+      }
+    },
+    "A history item and a saved tab are required." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "履歴をタブに保存するには、履歴と保存タブが必要です。"
+          }
+        }
+      }
+    },
+    "Snippet title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スニペットのタイトル"
+          }
+        }
+      }
+    },
+    "Snippet text" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スニペットの本文"
+          }
+        }
+      }
+    },
+    "Private clipboard locked. The Keychain key could not be accessed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開データをロックしました。キーチェーンの鍵にアクセスできませんでした。"
+          }
+        }
+      }
+    },
+    "Private clipboard locked. Its data could not be verified." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開データをロックしました。データを検証できませんでした。"
+          }
+        }
+      }
+    },
+    "Private clipboard locked. Restart Clipy to retry removing legacy data." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開データをロックしました。Clipyを再起動すると、旧データの除去を再試行します。"
+          }
+        }
+      }
+    },
+    "Private clipboard unavailable." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開データを利用できません。"
+          }
+        }
+      }
+    },
+    "The private clipboard action could not be completed." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開データの操作を完了できませんでした。"
+          }
+        }
+      }
+    },
+    "Enter a name or title and any required text." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タブ名、またはスニペットのタイトルと本文を入力してください。"
+          }
+        }
+      }
+    },
+    "Paste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "貼り付け"
+          }
+        }
+      }
+    },
+    "Edit…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "編集…"
+          }
+        }
+      }
+    },
+    "Delete" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "削除"
+          }
+        }
+      }
+    },
+    "Save" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存"
+          }
+        }
+      }
+    },
     "The snippet file exceeds the 16 MiB size limit." : {
       "extractionState" : "manual",
       "localizations" : {

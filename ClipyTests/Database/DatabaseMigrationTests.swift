@@ -11,8 +11,10 @@
 //
 
 import AppKit
+import CryptoKit
 import Dependencies
 import DependenciesTestSupport
+import GRDB
 import RealmSwift
 import SQLiteData
 import Testing
@@ -33,6 +35,8 @@ final class DatabaseMigrationTests {
     var realmConfiguration
     @Dependency(\.deviceIdentifier)
     var deviceIdentifier
+
+    let histories = PasteboardHistoryRepository()
 
     let migration: DatabaseMigration
     let temporaryDirectoryURL: URL
@@ -84,26 +88,20 @@ final class DatabaseMigrationTests {
 
         migration.migrateFromRealmToSQLiteData()
 
-        try database.read { database in
-            let histories = try PasteboardHistory.all.fetchAll(database)
-            let assets = try PasteboardHistoryAsset.all
-                .order(by: \.index)
-                .fetchAll(database)
-
-            let content = try #require(data.toPasteboardContent())
-            let id = PasteboardHistory.ID(rawValue: content.hash)
-            #expect(histories.count == 1)
-            #expect(histories.first?.id == id)
-            #expect(histories.first?.title == "String")
-            #expect(histories.first?.pasteboardTypes == [.string, .deprecatedFilenames, .URL, .rtf, .pdf, .tiff])
-            #expect(histories.first?.createdAt == 2)
-            #expect(histories.first?.updateAt == 2)
-            #expect(histories.first?.deviceID == deviceIdentifier)
-
-            #expect(assets.count == 6)
-            #expect(assets.map(\.pasteboardHistoryID).allSatisfy { $0 == id })
-            #expect(assets.map(\.pasteboardType) == [.string, .deprecatedFilenames, .URL, .rtf, .pdf, .tiff])
-        }
+        let content = try #require(data.toPasteboardContent())
+        let id = PasteboardHistory.ID(rawValue: content.hash)
+        let history = try #require(histories.fetchHistory(id: id))
+        let restored = try #require(histories.fetchContent(id: id))
+        #expect(histories.fetchHistoryDetails(sortsByCreatedAt: false, includesThumbnailAsset: true, limit: 10).count == 1)
+        #expect(history.title == "String")
+        #expect(history.pasteboardTypes == [.string, .deprecatedFilenames, .URL, .rtf, .pdf, .tiff])
+        #expect(history.createdAt == 2)
+        #expect(history.updateAt == 2)
+        #expect(history.deviceID == deviceIdentifier)
+        #expect(restored == content)
+        #expect(restored.assets.count == 6)
+        #expect(FileManager.default.fileExists(atPath: firstURL.path()))
+        #expect(FileManager.default.fileExists(atPath: secondURL.path()))
     }
 
     @Test
@@ -160,4 +158,150 @@ final class DatabaseMigrationTests {
             )
         }
     }
+    @Test
+    func unreadableRealmArchivesLeaveOtherHistoriesAvailableAfterReopen() throws {
+        let realm = try Realm(configuration: realmConfiguration)
+        let valid = CPYClipData()
+        valid.types = [.deprecatedString]
+        valid.stringValue = "Restorable old clipboard"
+        let validURL = temporaryDirectoryURL.appendingPathComponent("valid.data")
+        try NSKeyedArchiver.archivedData(withRootObject: valid, requiringSecureCoding: false).write(to: validURL)
+
+        let invalid = CPYClipData()
+        let invalidURL = temporaryDirectoryURL.appendingPathComponent("unconvertible.data")
+        let invalidBytes = try NSKeyedArchiver.archivedData(withRootObject: invalid, requiringSecureCoding: false)
+        try invalidBytes.write(to: invalidURL)
+        let missingURL = temporaryDirectoryURL.appendingPathComponent("missing.data")
+        let unreadableURL = temporaryDirectoryURL.appendingPathComponent("permission-denied.data")
+        try invalidBytes.write(to: unreadableURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: unreadableURL.path)
+        }
+        #expect(throws: (any Error).self) { try Data(contentsOf: unreadableURL) }
+        let directoryURL = temporaryDirectoryURL.appendingPathComponent("directory.data")
+        try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { try Data(contentsOf: directoryURL) }
+
+        try realm.write {
+            for (index, url) in [validURL, invalidURL, missingURL, unreadableURL, directoryURL].enumerated() {
+                realm.add(Self.legacyClip(url, index: index))
+            }
+        }
+
+        let url = temporaryDirectoryURL.appendingPathComponent("realm-import.sqlite")
+        let key = SymmetricKey(size: .bits256)
+        let provider = PrivateClipboardKey { _ in key }
+        let initialDB = try DatabasePool(path: url.path)
+        try DatabaseMigration.prepareRealmMigration(in: initialDB, sqliteFileExisted: false)
+        try DependencyValues.migrateBaseDatabase(initialDB)
+        let initialStore = PrivateClipboardStore.open(database: initialDB, key: provider)
+        try withDependencies {
+            $0.defaultDatabase = initialDB
+            $0.privateClipboardStore = initialStore
+        } operation: {
+            let migration = DatabaseMigration()
+            migration.migrateRealmIfNeeded()
+            let skipped = try migration.skippedRealmHistories()
+            #expect(skipped == 4)
+            #expect(PasteboardHistoryRepository().fetchHistoryDetails(sortsByCreatedAt: true, includesThumbnailAsset: false, limit: 20).count == 1)
+        }
+        #expect(initialStore.status == .ready)
+        #expect(try Data(contentsOf: invalidURL) == invalidBytes)
+        #expect(FileManager.default.fileExists(atPath: validURL.path))
+        #expect(!FileManager.default.fileExists(atPath: missingURL.path))
+        let deniedAttributes = try FileManager.default.attributesOfItem(atPath: unreadableURL.path)
+        #expect(deniedAttributes[.posixPermissions] as? Int == 0)
+        let directoryAttributes = try FileManager.default.attributesOfItem(atPath: directoryURL.path)
+        #expect(directoryAttributes[.type] as? FileAttributeType == .typeDirectory)
+        try initialDB.close()
+
+        let reopenedDB = try DatabasePool(path: url.path)
+        try DatabaseMigration.prepareRealmMigration(in: reopenedDB, sqliteFileExisted: true)
+        let reopenedStore = PrivateClipboardStore.open(database: reopenedDB, key: provider)
+        try withDependencies {
+            $0.defaultDatabase = reopenedDB
+            $0.privateClipboardStore = reopenedStore
+        } operation: {
+            let migration = DatabaseMigration()
+            migration.migrateRealmIfNeeded()
+            let skipped = try migration.skippedRealmHistories()
+            #expect(skipped == 4)
+            let restored = try #require(valid.toPasteboardContent())
+            #expect(PasteboardHistoryRepository().fetchContent(id: .init(rawValue: restored.hash)) == restored)
+        }
+    }
+
+    @Test
+    func realmHistoriesAreRetriedAfterAnUnavailableKeyAndNormalSnippetsImportImmediately() throws {
+        let realm = try Realm(configuration: realmConfiguration)
+        let clip = CPYClipData()
+        clip.types = [.deprecatedString]
+        clip.stringValue = "History retained until the key is available"
+        let url = temporaryDirectoryURL.appendingPathComponent("pending.data")
+        try NSKeyedArchiver.archivedData(withRootObject: clip, requiringSecureCoding: false).write(to: url)
+
+        let folder = CPYFolder()
+        folder.identifier = UUID().uuidString
+        folder.title = "Migrated regular snippets"
+        try realm.write {
+            realm.add(Self.legacyClip(url, index: 1))
+            realm.add(folder)
+        }
+        let locked = PrivateClipboardStore.open(database: database, key: .init { mayCreate in
+            #expect(!mayCreate)
+            throw PrivateClipboardError.keyUnavailable
+        })
+        try withDependencies {
+            $0.privateClipboardStore = locked
+        } operation: {
+            let migration = DatabaseMigration()
+            migration.migrateRealmIfNeeded()
+            let skipped = try migration.skippedRealmHistories()
+            #expect(skipped == 0)
+        }
+        let restored = try #require(clip.toPasteboardContent())
+        let id = PasteboardHistory.ID(rawValue: restored.hash)
+        #expect(histories.fetchContent(id: id) == nil)
+        #expect(SnippetRepository().fetchFolderDetails().first?.folder.title == folder.title)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+
+        migration.migrateRealmIfNeeded()
+        #expect(histories.fetchContent(id: id) == restored)
+        #expect(try migration.skippedRealmHistories() == 0)
+    }
+
+    @Test
+    func existingSQLiteSkipsTheOldRealmImport() throws {
+        let existingDB = try DatabaseQueue()
+        try DatabaseMigration.prepareRealmMigration(in: existingDB, sqliteFileExisted: true)
+        try DependencyValues.migrateBaseDatabase(existingDB)
+        let store = PrivateClipboardStore.open(database: existingDB, key: .init { _ in SymmetricKey(size: .bits256) })
+
+        let realm = try Realm(configuration: realmConfiguration)
+        let folder = CPYFolder()
+        folder.title = "Stale regular snippet folder"
+        try realm.write { realm.add(folder) }
+        try withDependencies {
+            $0.defaultDatabase = existingDB
+            $0.privateClipboardStore = store
+        } operation: {
+            let migration = DatabaseMigration()
+            migration.migrateRealmIfNeeded()
+            let skipped = try migration.skippedRealmHistories()
+            #expect(skipped == 0)
+            #expect(SnippetRepository().fetchFolderDetails().isEmpty)
+        }
+        #expect(store.status == .ready)
+    }
+
+    private static func legacyClip(_ url: URL, index: Int) -> CPYClip {
+        let clip = CPYClip()
+        clip.dataPath = url.path
+        clip.title = "Legacy item \(index)"
+        clip.dataHash = "synthetic-\(index)"
+        clip.updateTime = index
+        return clip
+    }
+
 }

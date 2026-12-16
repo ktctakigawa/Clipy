@@ -16,7 +16,6 @@ import Combine
 import Dependencies
 import Foundation
 import Sharing
-import SQLiteData
 
 final class ClipService {
 
@@ -32,8 +31,6 @@ final class ClipService {
     private var pasteboardHistoryRepository
     @Dependency(\.textRecognizer)
     private var textRecognizer
-    @Dependency(\.defaultDatabase)
-    private var database
     @Dependency(\.mainQueue)
     private var mainQueue
 
@@ -121,13 +118,6 @@ final class ClipService {
         }
 
         pasteboardHistoryRepository.deleteAll()
-        Task(priority: .utility) { [database] in
-            await withErrorReporting {
-                try await database.vacuum()
-            }
-        }
-        // Clear legacy Realm-backed history caches used through v1.2.1.
-        try? FileManager.default.removeLegacyHistoryCacheDirectory()
     }
 
     func delete(id: PasteboardHistory.ID) {
@@ -181,6 +171,7 @@ extension ClipService {
         // fallback types such as .deprecatedFilenames and .tiff. Fall back to item types when needed,
         // then let PasteboardAvailableType filter the storeable types.
         let pasteboardTypes = pasteboard.types ?? pasteboard.pasteboardItems?.flatMap(\.types) ?? []
+        guard !pasteboard.containsClipyPrivatePaste else { return }
         let types = PasteboardAvailableType.availableTypes(
             from: pasteboardTypes,
             storeAvailableTypes: pasteboardTypeSettings.enabledTypes,

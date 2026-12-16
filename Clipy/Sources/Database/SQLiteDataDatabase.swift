@@ -10,6 +10,7 @@
 //  Copyright © 2015-2026 Clipy Project.
 //
 
+import CryptoKit
 import Dependencies
 import Foundation
 import SQLiteData
@@ -44,43 +45,39 @@ extension DependencyValues {
     mutating func bootstrapDatabase() throws {
         @Dependency(\.context) var context
 
-        var configuration = Configuration()
-        #if DEBUG
-        configuration.prepareDatabase {
-            switch context {
-            case .live, .preview:
-                $0.trace { print($0.description) }
-            case .test:
-                break
-            }
-        }
-        #endif
+        let fileURL = context == .live ? try SQLiteDataDatabase.databaseURL() : nil
+        let existingSQLiteDatabase = fileURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
         let database = try SQLiteData.defaultDatabase(
-            path: SQLiteDataDatabase.databaseURL().absoluteString,
-            configuration: configuration
+            path: fileURL?.absoluteString,
+            configuration: Self.privateClipboardDatabaseConfiguration()
         )
 
-        var migrator = DatabaseMigrator()
-        migrator.registerMigration()
-        #if DEBUG
-        switch context {
-        case .live, .preview:
-            migrator.eraseDatabaseOnSchemaChange = true
-        case .test:
-            break
-        }
-        #endif
-        try migrator.migrate(database)
-
+        try DatabaseMigration.prepareRealmMigration(in: database, sqliteFileExisted: existingSQLiteDatabase)
+        try Self.migrateBaseDatabase(database)
         defaultDatabase = database
+        let key = context == .live ? PrivateClipboardKey.keychain : PrivateClipboardKey { _ in SymmetricKey(size: .bits256) }
+        privateClipboardStore = PrivateClipboardStore.open(database: database, key: key)
+
         if #available(macOS 14, *), SQLiteDataDatabase.isCloudKitEnabled {
             defaultSyncEngine = try SyncEngine(
                 for: database,
-                tables: PasteboardHistory.self, PasteboardHistoryAsset.self, PasteboardHistoryThumbnailAsset.self, SnippetFolder.self, Snippet.self,
-                // Keep iCloud synchronization disabled for now. Setting this to true starts
-                // synchronization, and a future release will make this user-configurable.
+                tables: SnippetFolder.self, Snippet.self,
                 startImmediately: false
             )
         }
+    }
+
+    static func privateClipboardDatabaseConfiguration() -> Configuration {
+        var configuration = Configuration()
+        configuration.prepareDatabase { database in
+            try database.execute(sql: "PRAGMA secure_delete = ON")
+        }
+        return configuration
+    }
+
+    static func migrateBaseDatabase(_ database: any DatabaseWriter) throws {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration()
+        try migrator.migrate(database)
     }
 }

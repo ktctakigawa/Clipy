@@ -110,6 +110,18 @@ extension PasteService {
         }
     }
 
+    func pastePrivate(_ content: PasteboardContent) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if isPastePlainText, let plainText = PasteboardContent(string: content.stringValue ?? "") {
+            plainText.writeObjects(to: pasteboard, isPrivate: true)
+        } else {
+            content.writeObjects(to: pasteboard, isPrivate: true)
+        }
+        paste()
+    }
+
     func copyToPasteboard(with string: String) {
         lock.lock(); defer { lock.unlock() }
 

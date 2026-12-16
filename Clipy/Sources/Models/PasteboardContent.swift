@@ -16,7 +16,7 @@ import Sharing
 import SwiftHEXColors
 
 struct PasteboardContent: Equatable {
-    struct Asset: Equatable {
+    struct Asset: Equatable, Codable {
         let type: NSPasteboard.PasteboardType
         let data: Data
     }
@@ -75,6 +75,10 @@ struct PasteboardContent: Equatable {
     }
 
     // MARK: - Initialize
+    init?(string: String) {
+        self.init(assets: [.init(type: .string, data: Data(string.utf8))])
+    }
+
     init?(assets: [Asset]) {
         guard !assets.isEmpty else { return nil }
         self.types = assets.map(\.type)
@@ -119,7 +123,7 @@ struct PasteboardContent: Equatable {
 }
 
 extension PasteboardContent {
-    func writeObjects(to pasteboard: NSPasteboard) {
+    func writeObjects(to pasteboard: NSPasteboard, isPrivate: Bool = false) {
         let pasteboardItems = self.pasteboardItems
         let filenamesAsset = self.assets.first(where: { $0.type == .deprecatedFilenames })
 
@@ -130,7 +134,29 @@ extension PasteboardContent {
         if let filenamesAsset {
             pasteboard.setData(filenamesAsset.data, forType: filenamesAsset.type)
         }
-        pasteboard.writeObjects(pasteboardItems)
+        if isPrivate {
+            if let first = pasteboardItems.first {
+                first.setData(Data(), forType: .concealed)
+                first.setData(Data(), forType: .clipyPrivatePaste)
+            } else {
+                pasteboard.setData(Data(), forType: .concealed)
+                pasteboard.setData(Data(), forType: .clipyPrivatePaste)
+            }
+        }
+        if !pasteboardItems.isEmpty {
+            pasteboard.writeObjects(pasteboardItems)
+        }
+    }
+}
+
+extension NSPasteboard.PasteboardType {
+    static let clipyPrivatePaste = Self(rawValue: "com.clipy-app.private-clipboard-paste")
+}
+
+extension NSPasteboard {
+    var containsClipyPrivatePaste: Bool {
+        types?.contains(.clipyPrivatePaste) == true
+            || pasteboardItems?.contains(where: { $0.types.contains(.clipyPrivatePaste) }) == true
     }
 }
 

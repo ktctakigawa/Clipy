@@ -36,6 +36,9 @@ final class MenuManager: NSObject {
 
     @Dependency(\.pasteboardHistoryRepository)
     private var pasteboardHistoryRepository
+    @Dependency(\.privateClipboardStore)
+    private var privateClipboardStore
+
     @Dependency(\.snippetRepository)
     private var snippetRepository
     @Dependency(\.mainQueue)
@@ -147,7 +150,7 @@ extension MenuManager {
 // MARK: - Binding
 private extension MenuManager {
     func bind() {
-        pasteboardHistoryRepository.observeHistories()
+        privateClipboardStore.changes
             .receive(on: mainQueue)
             .sink { [weak self] _ in self?.createClipMenu() }
             .store(in: &cancellables)
@@ -254,6 +257,7 @@ extension MenuManager {
         }
 
         menu.addItem(NSMenuItem.separator())
+        PrivateClipboardMenu().addItems(to: menu, makeSubmenuItem: makeSubmenuItem)
         if showsClearHistoryMenuItem {
             menu.addItem(NSMenuItem(title: String(localized: "Clear History"), action: #selector(AppDelegate.clearAllHistory)))
         }
