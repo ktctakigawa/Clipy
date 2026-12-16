@@ -256,6 +256,7 @@ extension MenuManager {
             addSnippetItems(menu, details: details)
         }
 
+        RecentFilesMenu.addItems(to: menu)
         menu.addItem(NSMenuItem.separator())
         PrivateClipboardMenu().addItems(to: menu, makeSubmenuItem: makeSubmenuItem)
         if showsClearHistoryMenuItem {
