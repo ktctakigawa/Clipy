@@ -46,10 +46,11 @@ struct TextRecognizerTests {
         textRecognizer.recognizeTextIfNeeded(id: id)
 
         try await waitUntil { self.repository.fetchHistory(id: id)?.ocrText != nil }
-        withKnownIssue("Vision OCR fails on macOS 27.") {
+        withKnownIssue("Vision OCR fails on macOS 27.0 through 27.2.") {
             #expect(repository.fetchHistory(id: id)?.ocrText?.contains("12345") == true)
         } when: {
-            ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+            let version = ProcessInfo.processInfo.operatingSystemVersion
+            return version.majorVersion == 27 && version.minorVersion <= 2
         }
     }
 
